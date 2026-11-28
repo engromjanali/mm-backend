@@ -15,11 +15,8 @@ ACCOUNT_DELETION_GRACE = timedelta(days=60)
 
 class UserManager(BaseUserManager):
     def create_user(self, email, phone, full_name, password=None, **extra_fields):
-        if not email:
-            raise ValueError("An email address is required.")
-
         user = self.model(
-            email=self.normalize_email(email).lower(),
+            email=self.normalize_email(email).lower() if email else None,
             phone=phone.strip() if phone else None,
             full_name=full_name,
             **extra_fields,
@@ -42,7 +39,8 @@ class UserManager(BaseUserManager):
 
 class User(AbstractBaseUser, PermissionsMixin):
     full_name = models.CharField(max_length=150)
-    email = models.EmailField(unique=True)
+    # Email is optional at sign-up, but at least one of email/phone is required.
+    email = models.EmailField(unique=True, null=True, blank=True)
     phone = models.CharField(max_length=20, unique=True, null=True, blank=True)
     photo = models.ImageField(upload_to="profile_photos/", blank=True, null=True)
     address = models.TextField(blank=True)
@@ -69,7 +67,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     REQUIRED_FIELDS = ["phone", "full_name"]
 
     def __str__(self):
-        return self.email
+        return self.email or self.phone or f"User #{self.pk}"
 
     class Meta:
         db_table = 'users'
