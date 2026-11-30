@@ -48,6 +48,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     longitude = models.DecimalField(max_digits=10, decimal_places=7, blank=True, null=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    # A stub account a manager created with just a name. It can't sign in
+    # (no email / phone, unusable password); its meals, deposits and costs
+    # move to a real account later — see transfer-records.
+    is_temporary = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
     # The real membership in the selected season. It is null when mess-level
     # leadership grants access to a season the user never joined.

@@ -32,6 +32,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from AuthManagement.models import User
+from CostManagement.models import Cost
+from DepositManagement.models import Deposit
+from MealManagement.models import MealRequestSelection, Meals
 from MealManagement.utils import DATE_OUTPUT_FORMAT
 from .models import (
     INVITE_AND_REQUEST_LIFETIME,
@@ -171,7 +174,8 @@ def access_summary(user, season, membership, current_season_id):
 def admin_member_json(membership):
     """
     A season member as the manager sees them; ``disabled`` = turned off by a
-    manager, ``state`` = ``active`` / ``disabled`` / ``left``.
+    manager, ``state`` = ``active`` / ``disabled`` / ``left``; ``temporary``
+    = a stub account the manager added with just a name.
     """
     return {
         **user_summary(membership.user),
@@ -179,6 +183,7 @@ def admin_member_json(membership):
         "role": membership.role,
         "status": membership.status,
         "state": membership_state(membership),
+        "temporary": membership.user.is_temporary,
         "disabled": membership.status != 'active' and membership.left_at is None,
         "joined_at": membership.joined_at,
         "left_at": membership.left_at,
@@ -777,6 +782,8 @@ class AdminActingManagerView(APIView):
         name = member.user.full_name
         if member.user_id == request.user.id:
             raise ValidationError({"detail": "You're the primary manager already."})
+        if member.user.is_temporary:
+            raise ValidationError({"detail": f"{name} is a temporary member and can't hold a mess role. Transfer their records to a real member first."})
         with transaction.atomic():
             mess = Mess.objects.select_for_update().get(pk=manager.mess_id)
             if mess.acting_manager_id == member.user_id:
@@ -821,6 +828,8 @@ class AdminTransferOwnershipView(APIView):
         name = member.user.full_name
         if member.user_id == request.user.id:
             raise ValidationError({"detail": "You're already the primary manager."})
+        if member.user.is_temporary:
+            raise ValidationError({"detail": f"{name} is a temporary member and can't become the primary manager. Transfer their records to a real member first."})
         with transaction.atomic():
             mess = Mess.objects.select_for_update().get(pk=manager.mess_id)
             if mess.manager_id != request.user.id:
@@ -831,3 +840,162 @@ class AdminTransferOwnershipView(APIView):
             mess.save(update_fields=['manager', 'acting_manager', 'updated_at'])
         get_current_access(request.user)
         return Response({"message": f"{name} is now the primary manager. You're a regular member now."})
+
+
+class AdminTemporaryMemberView(APIView):
+    """
+    POST /api/v1/admin/members/temporary  {name, season_id?}
+
+    Creates a temporary member with just a name: a stub account that can't
+    sign in (no email / phone, unusable password) holding an active membership
+    of a running season (default: the season the manager works in). Its meals,
+    deposits and costs can be moved to a real member later — transfer-records.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        manager = get_managed_membership(request.user)
+        name = str(request.data.get('name', '')).strip()
+        if not name:
+            raise ValidationError({"name": "Enter the temporary member's name."})
+        if len(name) > 150:
+            raise ValidationError({"name": "Name is too long (maximum 150 characters)."})
+        season = target_season(manager, request.data.get('season_id'))
+
+        with transaction.atomic():
+            user = User(full_name=name, is_temporary=True)
+            user.set_unusable_password()
+            user.save()
+            membership = join_season(user, season)
+
+        return Response(
+            {
+                "message": f"{name} was added to {season.name} as a temporary member.",
+                "member": admin_member_json(membership),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminTransferTargetsView(APIView):
+    """
+    GET /api/v1/admin/members/transfer-targets
+
+    The real (non-temporary) members of this mess, across all seasons, who
+    records of a temporary member can be transferred to. Each target lists
+    the seasons they belong to with their membership state.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        manager = get_managed_membership(request.user)
+        targets: dict[int, dict] = {}
+        memberships = (
+            MessMemberShip.objects.select_related('user', 'season')
+            .filter(mess=manager.mess, user__is_temporary=False)
+            .order_by('season__start_date', 'id')
+        )
+        for membership in memberships:
+            target = targets.setdefault(membership.user_id, {
+                **user_summary(membership.user),
+                "memberships": [],
+            })
+            target['memberships'].append({
+                "membership_id": membership.id,
+                "season_id": membership.season_id,
+                "season_name": membership.season.name,
+                "state": membership_state(membership),
+            })
+        return Response(list(targets.values()))
+
+
+class AdminTransferRecordsView(APIView):
+    """
+    POST /api/v1/admin/members/<membership_id>/transfer-records  {target_user_id}
+
+    A temporary member's records move to a real member of the same mess,
+    across all seasons — then the temporary member is removed:
+
+    * every meal, deposit and cost of the temporary member is reassigned to
+      the real member's membership of the same season;
+    * a season the real member never joined is joined for them, keeping the
+      temporary member's join date;
+    * a meal the real member already has on the same date is added to the
+      temporary one (3 + 3 on 12-12-2025 becomes 6);
+    * the temporary account is deleted with its memberships.
+
+    It runs in one transaction: if anything fails, nothing moves.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, pk):
+        manager = get_managed_membership(request.user)
+        temp_member = MessMemberShip.objects.select_related('user').filter(pk=pk, mess=manager.mess).first()
+        if not temp_member:
+            raise NotFound("Member not found in this mess.")
+        temp_user = temp_member.user
+        temp_name = temp_user.full_name
+        if not temp_user.is_temporary:
+            raise ValidationError({"detail": f"{temp_name} isn't a temporary member."})
+
+        try:
+            target_user = User.objects.get(id=int(request.data.get('target_user_id')))
+        except (User.DoesNotExist, TypeError, ValueError):
+            raise ValidationError({"target_user_id": "Select the real member to transfer the records to."})
+        target_name = target_user.full_name
+        if target_user.id == temp_user.id:
+            raise ValidationError({"target_user_id": "Pick a real member, not the temporary member itself."})
+        if target_user.is_temporary:
+            raise ValidationError({"target_user_id": f"{target_name} is also a temporary member."})
+        if not MessMemberShip.objects.filter(user=target_user, mess=manager.mess).exists():
+            raise ValidationError({"target_user_id": f"{target_name} must join this mess first."})
+
+        temp_memberships = list(MessMemberShip.objects.select_related('season').filter(user=temp_user, mess=manager.mess))
+        with transaction.atomic():
+            meals_moved = deposits_moved = costs_moved = seasons_added = 0
+            for temp_membership in temp_memberships:
+                season = temp_membership.season
+                # A season the real member never joined is joined for them,
+                # keeping the temporary member's join date.
+                target_membership = MessMemberShip.objects.filter(user=target_user, season=season).first()
+                if not target_membership:
+                    target_membership = join_season(target_user, season)
+                    MessMemberShip.objects.filter(pk=target_membership.pk).update(joined_at=temp_membership.joined_at)
+                    target_membership.joined_at = temp_membership.joined_at
+                    seasons_added += 1
+
+                # Meals: a same-day row of the real member absorbs the counts,
+                # the other rows just switch member.
+                for meal in Meals.objects.filter(mess_member=temp_membership).order_by('date'):
+                    existing = Meals.objects.filter(mess_season=season, mess_member=target_membership, date=meal.date).first()
+                    if existing:
+                        existing.breakfast = (existing.breakfast or 0) + (meal.breakfast or 0)
+                        existing.lunch = (existing.lunch or 0) + (meal.lunch or 0)
+                        existing.dinner = (existing.dinner or 0) + (meal.dinner or 0)
+                        existing.save(update_fields=['breakfast', 'lunch', 'dinner'])
+                        meal.delete()
+                    else:
+                        Meals.objects.filter(pk=meal.pk).update(mess_member=target_membership)
+                    meals_moved += 1
+
+                # Meal-request drafts of the real member win a shared request.
+                for selection in MealRequestSelection.objects.filter(mess_member=temp_membership):
+                    if MealRequestSelection.objects.filter(request=selection.request, mess_member=target_membership).exists():
+                        selection.delete()
+                    else:
+                        MealRequestSelection.objects.filter(pk=selection.pk).update(mess_member=target_membership)
+
+                deposits_moved += Deposit.objects.filter(performed_by=temp_membership).update(performed_by=target_membership)
+                costs_moved += Cost.objects.filter(performed_by=temp_membership).update(performed_by=target_membership)
+
+            # The stub account goes: its memberships cascade with it.
+            MessMemberShip.objects.filter(user=temp_user, mess=manager.mess).delete()
+            temp_user.delete()
+
+        summary = f"{meals_moved} meal{'s' if meals_moved != 1 else ''}, {deposits_moved} deposit{'s' if deposits_moved != 1 else ''} and {costs_moved} cost{'s' if costs_moved != 1 else ''}"
+        if seasons_added:
+            summary += f"; {target_name} was added to {seasons_added} season{'s' if seasons_added != 1 else ''} they had never joined"
+        return Response({
+            "message": f"All records of {temp_name} were transferred to {target_name}: {summary}. The temporary member was removed.",
+            "meals": meals_moved, "deposits": deposits_moved, "costs": costs_moved, "seasons_added": seasons_added,
+        })
