@@ -1,8 +1,7 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -94,15 +93,8 @@ def validate_has_meal(counts, message="Add at least one meal (breakfast, lunch o
 
 
 def validate_meal_date(date_value, season, field_name='date'):
-    """
-    A meal date must be inside the season and not in the future. The server
-    runs on UTC while members are ahead of it (e.g. UTC+6), so "today" is
-    allowed up to one day past the server's date.
-    """
-    validate_date_in_season(date_value, season, field_name)
-    if date_value > timezone.localdate() + timedelta(days=1):
-        raise ValidationError({field_name: "Meals can't be added for a future date."})
-    return date_value
+    """A meal date must be inside the season; future dates are allowed."""
+    return validate_date_in_season(date_value, season, field_name)
 
 
 def season_meal_rate(season):

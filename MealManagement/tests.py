@@ -347,8 +347,6 @@ class AdminMealApiTests(MealTestBase):
         self.assertRejected(self.client.post('/api/v1/admin/meals/bulk', {'meals': [self.row(self.alice)]}, format='json'), 'date')
         self.assertRejected(self.bulk([self.row(self.alice)], day='31-02-2026'), 'Date has wrong format')
         self.assertRejected(self.bulk([self.row(self.alice)], day='2019-12-31'), 'Date is before the season started (01-01-2020).')
-        future = (timezone.localdate() + timedelta(days=2)).isoformat()
-        self.assertRejected(self.bulk([self.row(self.alice)], day=future), "Meals can't be added for a future date.")
         self.assertRejected(self.bulk([]), 'This list may not be empty.')
         self.assertRejected(self.client.post('/api/v1/admin/meals/bulk', {'date': self.DAY, 'meals': 'x'}, format='json'), 'Expected a list')
 
