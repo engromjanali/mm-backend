@@ -284,5 +284,16 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_SSL = os.getenv('EMAIL_USE_SSL', 'False').lower() in {'1', 'true', 'yes'}
 EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '20'))
 
+# SSL Wireless SMS gateway (password reset codes by phone). Empty token or SID:
+# DEBUG logs the SMS instead of sending it; production answers 503.
+SSL_WIRELESS_API_TOKEN = os.getenv('SSL_WIRELESS_API_TOKEN', '')
+SSL_WIRELESS_SID = os.getenv('SSL_WIRELESS_SID', '')
+SSL_WIRELESS_URL = os.getenv('SSL_WIRELESS_URL', 'https://smsplus.sslwireless.com/api/v3/send-sms')
+SSL_WIRELESS_TIMEOUT = int(os.getenv('SSL_WIRELESS_TIMEOUT', '15'))
+# Each SMS costs money: at most this many reset codes per account per day,
+# and at least this long between two codes.
+PASSWORD_RESET_SMS_DAILY_LIMIT = 5
+PASSWORD_RESET_SMS_COOLDOWN_SECONDS = 60
+
 # Service-account JSON or base64-encoded JSON; keep the key in environment configuration.
 FIREBASE_SERVICE_ACCOUNT_JSON = os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON', '')

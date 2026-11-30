@@ -87,7 +87,11 @@ class PasswordResetOTP(models.Model):
     otp_digest = models.CharField(max_length=64, unique=True, db_index=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(blank=True, null=True)
+    # Wrong codes tried for this account; the code dies at MAX_ATTEMPTS.
+    attempts = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    MAX_ATTEMPTS = 5
 
     class Meta:
         db_table = 'password_reset_otps'
@@ -104,7 +108,7 @@ class PasswordResetOTP(models.Model):
         return self.used_at is None and self.expires_at > timezone.now()
 
     def __str__(self):
-        return f"Password reset for {self.user.email}"
+        return f"Password reset for {self.user}"
 
 
 class PushDevice(models.Model):
