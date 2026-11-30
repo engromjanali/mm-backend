@@ -549,13 +549,29 @@ def _admin_meal_json(meal):
     }
 
 
-def _admin_meal_payload(season, mutation=None, message=None):
+def _filter_admin_meals(meals, request):
+    """
+    Narrows the manage-meals records by the optional ``member_id`` and the
+    ``date`` / ``start_date`` / ``end_date`` query params (same rules as the
+    member endpoints), so the screen never filters a full season locally.
+    """
+    member_id = request.query_params.get('member_id')
+    if member_id:
+        if not str(member_id).strip().isdigit():
+            raise ValidationError({"member_id": "member_id must be a number."})
+        meals = meals.filter(mess_member_id=int(member_id))
+    meals, _ = apply_date_filters(meals, request)
+    return meals
+
+
+def _admin_meal_payload(season, request, mutation=None, message=None):
     """
     Everything the manage-meals view needs: the season's members (the manager
     included, plus anyone who left but still has meals), the meal rate
-    (season cost ÷ season meals) and every meal record of the season.
+    (season cost ÷ season meals) and the meal records of the season matching
+    the request's filters (see ``_filter_admin_meals``; all of them without).
     """
-    meals = Meals.objects.select_related('mess_member__user').filter(mess_season=season)
+    meals = _filter_admin_meals(Meals.objects.select_related('mess_member__user').filter(mess_season=season), request)
     members = (
         MessMemberShip.objects.select_related('user', 'mess')
         .filter(season=season)
@@ -727,6 +743,7 @@ class AdminMealRequestsApplyView(APIView):
         count = len(rows)
         return Response(_admin_meal_payload(
             season,
+            request,
             mutation={"action": "apply", "created_count": 0, "updated_count": count},
             message=f"Meal requests applied for {count} member{'s' if count != 1 else ''} on {_day(date_value)}.",
         ))
@@ -734,20 +751,22 @@ class AdminMealRequestsApplyView(APIView):
 
 class AdminMealView(APIView):
     """
-    GET    /api/v1/admin/meals
-           Members, meal rate and every meal record of the active season.
+    GET    /api/v1/admin/meals?member_id=&date=&start_date=&end_date=
+           Members, meal rate and the meal records of the active season;
+           the optional filters narrow the records (all of them without).
     PATCH  /api/v1/admin/meals  {member_id, date, breakfast?, lunch?, dinner?}
            Change a member's meal on a date (the date itself can't change).
     DELETE /api/v1/admin/meals  {member_id, date}  (body or query params)
 
-    Writes return the same payload as GET plus ``mutation`` and ``message``.
+    Writes return the same payload as GET (filtered by the same query params)
+    plus ``mutation`` and ``message``.
     New meals are added a day at a time with ``POST /api/v1/admin/meals/bulk``.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         manager = get_managed_membership(request.user)
-        return Response(_admin_meal_payload(manager.season))
+        return Response(_admin_meal_payload(manager.season, request))
 
     def patch(self, request):
         manager = get_managed_membership(request.user)
@@ -767,6 +786,7 @@ class AdminMealView(APIView):
         meal.save()
         return Response(_admin_meal_payload(
             manager.season,
+            request,
             mutation={"action": "update", "created_count": 0, "updated_count": 1},
             message=f"Meal updated for {member.user.full_name} on {_day(meal.date)}.",
         ))
@@ -782,6 +802,7 @@ class AdminMealView(APIView):
         meal.delete()
         return Response(_admin_meal_payload(
             manager.season,
+            request,
             mutation={"action": "delete", "created_count": 0, "updated_count": 0},
             message=f"Meal deleted for {member.user.full_name} on {_day(data['date'])}.",
         ))
@@ -845,6 +866,7 @@ class AdminMealBulkView(APIView):
         return Response(
             _admin_meal_payload(
                 season,
+                request,
                 mutation={"action": "add", "created_count": count, "updated_count": 0},
                 message=f"Meal added for {count} member{'s' if count != 1 else ''} on {_day(date_value)}.",
             ),

@@ -16,7 +16,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from MealManagement.utils import DATE_INPUT_FORMATS, validate_date_in_season
+from MealManagement.utils import DATE_INPUT_FORMATS, apply_date_filters, validate_date_in_season
 from MessManagement.membership_views import get_managed_membership
 from MessManagement.models import MessMemberShip
 from MessManagement.utils import get_current_access
@@ -101,10 +101,13 @@ class CostWriteSerializer(serializers.Serializer):
 
 class CostListView(APIView):
     """
-    GET /api/v1/user/costs
+    GET /api/v1/user/costs?member_id=&mine=&date=&start_date=&end_date=
 
-    Every cost entry of the caller's active season (newest first), with the
-    season and its totals.
+    The cost entries of the caller's active season (newest first), with the
+    season and the totals of the returned entries. Filters are optional:
+    ``member_id`` (the member who did the shopping), ``mine=true`` (the
+    caller's own entries), ``date`` (a single day) and ``start_date`` /
+    ``end_date`` (an inclusive range, either end optional).
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -113,9 +116,20 @@ class CostListView(APIView):
         if not context:
             raise PermissionDenied("You are not connected to an active mess.")
         costs = season_costs(context.season)
+
+        member_id = request.query_params.get('member_id')
+        if member_id:
+            if not str(member_id).strip().isdigit():
+                raise ValidationError({"member_id": "member_id must be a number."})
+            costs = costs.filter(performed_by_id=int(member_id))
+        if request.query_params.get('mine', '').lower() in ('1', 'true', 'yes'):
+            # A leader without a personal membership has no entries of their own.
+            costs = costs.filter(performed_by_id=context.membership_id) if context.membership_id else costs.none()
+        costs, _ = apply_date_filters(costs, request)
+
         # Separate queries: joining the products would repeat each entry's amount in the sum.
         totals = costs.aggregate(total=Sum('amount'), entries=Count('id'))
-        items = CostBreakdown.objects.filter(cost__season=context.season).count()
+        items = CostBreakdown.objects.filter(cost__in=costs).count()
         return Response({
             "season": {"id": context.season_id, "name": context.season.name},
             "data": [cost_json(c) for c in costs],

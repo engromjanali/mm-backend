@@ -275,6 +275,28 @@ class AdminMealApiTests(MealTestBase):
         self.assertEqual(data['meal_rate'], 0.0)
         self.assertEqual(data['entries'], [])
 
+    def test_payload_filters_records_on_the_server(self):
+        self.assertEqual(self.bulk([self.row(self.manager, 1, 1, 1), self.row(self.alice, 0, 2, 0)]).status_code, 201)
+
+        everything = self.client.get('/api/v1/admin/meals').data
+        self.assertEqual(len(everything['entries']), 2)
+
+        by_member = self.client.get('/api/v1/admin/meals', {'member_id': self.alice.id}).data
+        self.assertEqual([e['member_id'] for e in by_member['entries']], [self.alice.id])
+        self.assertEqual(by_member['summary']['entries'], 1)
+        # The roster stays whole so the member picker keeps every member.
+        self.assertEqual(len(by_member['members']), 2)
+
+        self.assertEqual(len(self.client.get('/api/v1/admin/meals', {'date': self.DAY}).data['entries']), 2)
+        self.assertEqual(self.client.get('/api/v1/admin/meals', {'start_date': '01-02-2026', 'end_date': '05-02-2026'}).data['entries'], [])
+        self.assertEqual(str(self.client.get('/api/v1/admin/meals', {'member_id': 'x'}).data['member_id']), 'member_id must be a number.')
+
+    def test_writes_return_the_records_matching_the_same_filters(self):
+        self.assertEqual(self.bulk([self.row(self.manager, 1, 1, 1), self.row(self.alice, 0, 2, 0)]).status_code, 201)
+        response = self.client.patch(f'/api/v1/admin/meals?member_id={self.alice.id}', {'member_id': self.alice.id, 'date': self.DAY, 'lunch': 3}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([(e['member_id'], e['lunch']) for e in response.data['entries']], [(self.alice.id, 3.0)])
+
     # -- bulk add ------------------------------------------------------------
 
     def test_bulk_adds_half_meals_and_derives_rate(self):
