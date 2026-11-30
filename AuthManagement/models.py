@@ -5,7 +5,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.utils import timezone
 
 # A requested account deletion takes effect this long after the request; the
@@ -109,6 +110,44 @@ class PasswordResetOTP(models.Model):
 
     def __str__(self):
         return f"Password reset for {self.user}"
+
+
+class SmsGateway(models.Model):
+    """
+    An SMS provider account, set up in the Django admin. The one active gateway
+    texts password-reset codes; activating a gateway turns the others off.
+    """
+    SENDMYSMS = 'sendmysms'
+    SSL_WIRELESS = 'ssl_wireless'
+    PROVIDERS = [(SENDMYSMS, 'SendMySMS'), (SSL_WIRELESS, 'SSL Wireless')]
+
+    provider = models.CharField(max_length=30, choices=PROVIDERS, unique=True)
+    is_active = models.BooleanField(default=False, help_text='The gateway that sends SMS now. Activating it turns the others off.')
+    username = models.CharField(max_length=150, blank=True, help_text='SendMySMS: API username. SSL Wireless: SID.')
+    api_key = models.CharField(max_length=255, blank=True, help_text='SendMySMS: API key. SSL Wireless: API token.')
+    api_url = models.URLField(blank=True, help_text="Leave empty to use the provider's standard endpoint.")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'sms_gateways'
+        constraints = [models.UniqueConstraint(fields=['is_active'], condition=models.Q(is_active=True), name='one_active_sms_gateway')]
+
+    def __str__(self):
+        return self.get_provider_display()
+
+    def clean(self):
+        if self.is_active and not (self.username and self.api_key):
+            raise ValidationError('Fill in the username/SID and the API key before activating this gateway.')
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.is_active:
+                SmsGateway.objects.exclude(pk=self.pk).filter(is_active=True).update(is_active=False)
+            super().save(*args, **kwargs)
+
+    @classmethod
+    def active(cls):
+        return cls.objects.filter(is_active=True).first()
 
 
 class PushDevice(models.Model):

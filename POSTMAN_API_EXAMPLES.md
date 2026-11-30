@@ -64,7 +64,8 @@ does not revoke stateless JWTs on the server.
 ```
 
 `{"type": "email", ...}` emails the code. `{"type": "phone", "phone": "+8801712345678"}`
-texts it through SSL Wireless (`SSL_WIRELESS_API_TOKEN`, `SSL_WIRELESS_SID`), at most
+texts it through the SMS gateway marked active in the Django admin (Auth Management >
+Sms gateways: SendMySMS or SSL Wireless), at most
 5 codes per account per day and one per minute. Use the delivered code with
 `POST {{base_url}}/api/v1/auth/change-password`, naming the same account:
 

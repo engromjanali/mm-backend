@@ -199,8 +199,8 @@ class ForgotPasswordView(APIView):
     """
     POST /api/v1/auth/forgot-password  {type: "email", email} | {type: "phone", phone}
 
-    Sends a 6-digit reset code: by email for ``type: email``, by SMS (SSL
-    Wireless) for ``type: phone``. The answer is the same whether or not the
+    Sends a 6-digit reset code: by email for ``type: email``, by SMS
+    (the active ``SmsGateway``) for ``type: phone``. The answer is the same whether or not the
     account exists.
     """
     permission_classes = [permissions.AllowAny]

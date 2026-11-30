@@ -2,16 +2,19 @@ import json
 import re
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
+from urllib.error import URLError
+from urllib.parse import parse_qs
 
 from django.core import mail
-from django.test import SimpleTestCase, override_settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import PasswordResetOTP, User
-from .sms import SmsUnavailable, msisdn, send_sms
+from .models import PasswordResetOTP, SmsGateway, User
+from .sms import SmsUnavailable, local_number, send_sms
 
 PASSWORD = "StrongPass!234"
 NEW_PASSWORD = "AnotherStrong!234"
@@ -64,7 +67,7 @@ class EmailResetCodeTests(APITestCase):
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
 class SmsResetCodeTests(APITestCase):
-    """type=phone texts the code through SSL Wireless; the same change-password endpoint uses it."""
+    """type=phone texts the code through SendMySMS; the same change-password endpoint uses it."""
 
     phone = "+8801712345678"
 
@@ -128,37 +131,73 @@ class SmsResetCodeTests(APITestCase):
         self.assertEqual(PasswordResetOTP.objects.filter(user=self.user).count(), 1)
 
 
-class SslWirelessTests(SimpleTestCase):
+class SmsGatewayTests(TestCase):
+    """send_sms uses the gateway an admin marked active in the Django admin."""
+
     def gateway_reply(self, payload):
         reply = MagicMock()
         reply.__enter__.return_value.read.return_value = json.dumps(payload).encode()
         return reply
 
-    @override_settings(SSL_WIRELESS_API_TOKEN="token", SSL_WIRELESS_SID="MESSPILOT")
-    def test_sends_the_documented_payload(self):
+    def activate(self, provider, **fields):
+        return SmsGateway.objects.create(provider=provider, is_active=True, username="messpilot", api_key="secret-key", **fields)
+
+    def test_sendmysms_posts_the_documented_form_fields(self):
+        self.activate(SmsGateway.SENDMYSMS)
+        with patch("AuthManagement.sms.urlopen", return_value=self.gateway_reply({"status": "OK", "response": "The SMS has been sent successfully."})) as urlopen:
+            send_sms("+8801712345678", "Code 123456")
+        request = urlopen.call_args.args[0]
+        self.assertEqual((request.get_method(), request.full_url), ("POST", "https://sendmysms.net/api.php"))
+        self.assertEqual(parse_qs(request.data.decode()), {"user": ["messpilot"], "key": ["secret-key"], "to": ["01712345678"], "msg": ["Code 123456"]})
+
+    def test_ssl_wireless_sends_its_json_payload(self):
+        self.activate(SmsGateway.SSL_WIRELESS)
         with patch("AuthManagement.sms.urlopen", return_value=self.gateway_reply({"status": "SUCCESS"})) as urlopen:
             send_sms("+8801712345678", "Code 123456")
         body = json.loads(urlopen.call_args.args[0].data)
-        self.assertEqual(body["msisdn"], "8801712345678")
-        self.assertEqual((body["api_token"], body["sid"], body["sms"]), ("token", "MESSPILOT", "Code 123456"))
-        self.assertLessEqual(len(body["csms_id"]), 20)
+        self.assertEqual((body["api_token"], body["sid"], body["msisdn"], body["sms"]), ("secret-key", "messpilot", "8801712345678", "Code 123456"))
 
-    @override_settings(SSL_WIRELESS_API_TOKEN="token", SSL_WIRELESS_SID="MESSPILOT")
-    def test_refusal_raises(self):
-        with patch("AuthManagement.sms.urlopen", return_value=self.gateway_reply({"status": "FAILED", "error_message": "Insufficient balance"})):
-            with self.assertRaises(SmsUnavailable):
+    def test_custom_api_url_is_used(self):
+        self.activate(SmsGateway.SENDMYSMS, api_url="https://sms.example.com/send")
+        with patch("AuthManagement.sms.urlopen", return_value=self.gateway_reply({"status": "OK"})) as urlopen:
+            send_sms("+8801712345678", "Code")
+        self.assertEqual(urlopen.call_args.args[0].full_url, "https://sms.example.com/send")
+
+    def test_activating_a_gateway_turns_the_others_off(self):
+        first = self.activate(SmsGateway.SENDMYSMS)
+        second = self.activate(SmsGateway.SSL_WIRELESS)
+        first.refresh_from_db()
+        self.assertFalse(first.is_active)
+        self.assertEqual(SmsGateway.active(), second)
+
+    def test_active_gateway_needs_credentials(self):
+        with self.assertRaises(DjangoValidationError):
+            SmsGateway(provider=SmsGateway.SENDMYSMS, is_active=True).full_clean()
+
+    def test_error_status_raises(self):
+        self.activate(SmsGateway.SENDMYSMS)
+        with patch("AuthManagement.sms.urlopen", return_value=self.gateway_reply({"status": "ERROR", "response": "You do not have enough SMS credit"})):
+            with self.assertLogs("AuthManagement.sms", "ERROR"), self.assertRaises(SmsUnavailable):
                 send_sms("+8801712345678", "Code")
 
-    @override_settings(SSL_WIRELESS_API_TOKEN="", SSL_WIRELESS_SID="", DEBUG=False)
-    def test_unconfigured_production_refuses(self):
+    def test_unreachable_gateway_raises(self):
+        self.activate(SmsGateway.SENDMYSMS)
+        with patch("AuthManagement.sms.urlopen", side_effect=URLError("down")), self.assertRaises(SmsUnavailable):
+            send_sms("+8801712345678", "Code")
+
+    @override_settings(DEBUG=False)
+    def test_no_active_gateway_refuses_in_production(self):
+        SmsGateway.objects.create(provider=SmsGateway.SENDMYSMS, is_active=False, username="u", api_key="k")
         with self.assertRaises(SmsUnavailable):
             send_sms("+8801712345678", "Code")
 
-    @override_settings(SSL_WIRELESS_API_TOKEN="", SSL_WIRELESS_SID="", DEBUG=True)
-    def test_unconfigured_debug_only_logs(self):
+    @override_settings(DEBUG=True)
+    def test_no_active_gateway_only_logs_in_debug(self):
         with patch("AuthManagement.sms.urlopen") as urlopen, self.assertLogs("AuthManagement.sms", "WARNING"):
             send_sms("+8801712345678", "Code")
         urlopen.assert_not_called()
 
-    def test_msisdn_keeps_digits_only(self):
-        self.assertEqual(msisdn("+880 1712-345678"), "8801712345678")
+    def test_local_number_format(self):
+        self.assertEqual(local_number("+8801712345678"), "01712345678")
+        self.assertEqual(local_number("+88001712345678"), "01712345678")
+        self.assertEqual(local_number("+1 415-555-0100"), "14155550100")
