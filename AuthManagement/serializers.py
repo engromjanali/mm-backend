@@ -125,6 +125,8 @@ class SignUpSerializer(AliasInputMixin, serializers.ModelSerializer):
         "Password": "password",
     }
     password = serializers.CharField(write_only=True)
+    # Both email and phone are optional, but at least one must be provided.
+    email = serializers.EmailField(required=False, allow_null=True, allow_blank=True)
 
     class Meta:
         model = User
@@ -138,6 +140,8 @@ class SignUpSerializer(AliasInputMixin, serializers.ModelSerializer):
         return value
 
     def validate_email(self, value):
+        if not value:
+            return None
         value = User.objects.normalize_email(value).lower()
         if User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError("A user with this email already exists.")
@@ -151,8 +155,16 @@ class SignUpSerializer(AliasInputMixin, serializers.ModelSerializer):
             raise serializers.ValidationError("A user with this phone already exists.")
         return value
 
+    def validate(self, attrs):
+        if not attrs.get("email") and not attrs.get("phone"):
+            raise serializers.ValidationError(
+                {"email_or_phone": "Enter at least one of email or phone."}
+            )
+        return attrs
+
     def create(self, validated_data):
         validated_data.setdefault("phone", None)
+        validated_data.setdefault("email", None)
         return User.objects.create_user(**validated_data)
 
 
