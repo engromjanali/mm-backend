@@ -13,6 +13,7 @@ from .membership_views import (
     AdminTransferTargetsView,
     MemberLookupView,
 )
+from .summary_views import AdminMemberSeasonSummaryView, AdminSeasonSummaryView
 from .notice_views import AdminNoticeCreateView, AdminNoticeDetailView, AdminNoticePinView
 from MessManagement.opinion_views import AdminOpinionPeriodCreateView, AdminOpinionPeriodDetailView, AdminOpinionPublishView
 from .season_views import (
@@ -25,6 +26,8 @@ from .season_views import (
 )
 
 urlpatterns = [
+    path('season-summary', AdminSeasonSummaryView.as_view(), name='admin-season-summary'),
+    path('season-summary/members/<int:pk>', AdminMemberSeasonSummaryView.as_view(), name='admin-member-season-summary'),
     path('member-lookup', MemberLookupView.as_view(), name='admin-member-lookup'),
     path('invites', AdminInviteView.as_view(), name='admin-invites'),
     path('join-requests', AdminJoinRequestListView.as_view(), name='admin-join-requests'),
