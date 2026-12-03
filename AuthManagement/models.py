@@ -5,7 +5,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.utils import timezone
 
 # A requested account deletion takes effect this long after the request; the
@@ -48,6 +49,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     longitude = models.DecimalField(max_digits=10, decimal_places=7, blank=True, null=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    # A stub account a manager created with just a name. It can't sign in
+    # (no email / phone, unusable password); its meals, deposits and costs
+    # move to a real account later — see transfer-records.
+    is_temporary = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
     # The real membership in the selected season. It is null when mess-level
     # leadership grants access to a season the user never joined.
@@ -83,7 +88,11 @@ class PasswordResetOTP(models.Model):
     otp_digest = models.CharField(max_length=64, unique=True, db_index=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(blank=True, null=True)
+    # Wrong codes tried for this account; the code dies at MAX_ATTEMPTS.
+    attempts = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    MAX_ATTEMPTS = 5
 
     class Meta:
         db_table = 'password_reset_otps'
@@ -100,7 +109,45 @@ class PasswordResetOTP(models.Model):
         return self.used_at is None and self.expires_at > timezone.now()
 
     def __str__(self):
-        return f"Password reset for {self.user.email}"
+        return f"Password reset for {self.user}"
+
+
+class SmsGateway(models.Model):
+    """
+    An SMS provider account, set up in the Django admin. The one active gateway
+    texts password-reset codes; activating a gateway turns the others off.
+    """
+    SENDMYSMS = 'sendmysms'
+    SSL_WIRELESS = 'ssl_wireless'
+    PROVIDERS = [(SENDMYSMS, 'SendMySMS'), (SSL_WIRELESS, 'SSL Wireless')]
+
+    provider = models.CharField(max_length=30, choices=PROVIDERS, unique=True)
+    is_active = models.BooleanField(default=False, help_text='The gateway that sends SMS now. Activating it turns the others off.')
+    username = models.CharField(max_length=150, blank=True, help_text='SendMySMS: API username. SSL Wireless: SID.')
+    api_key = models.CharField(max_length=255, blank=True, help_text='SendMySMS: API key. SSL Wireless: API token.')
+    api_url = models.URLField(blank=True, help_text="Leave empty to use the provider's standard endpoint.")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'sms_gateways'
+        constraints = [models.UniqueConstraint(fields=['is_active'], condition=models.Q(is_active=True), name='one_active_sms_gateway')]
+
+    def __str__(self):
+        return self.get_provider_display()
+
+    def clean(self):
+        if self.is_active and not (self.username and self.api_key):
+            raise ValidationError('Fill in the username/SID and the API key before activating this gateway.')
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.is_active:
+                SmsGateway.objects.exclude(pk=self.pk).filter(is_active=True).update(is_active=False)
+            super().save(*args, **kwargs)
+
+    @classmethod
+    def active(cls):
+        return cls.objects.filter(is_active=True).first()
 
 
 class PushDevice(models.Model):

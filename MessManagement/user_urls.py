@@ -11,6 +11,7 @@ from .membership_views import (
 )
 from .mess_views import MessLocationSearchView, MyMessView
 from .notice_views import NoticeListView, NoticeDetailView
+from .summary_views import MySeasonSummaryView
 from MessManagement.opinion_views import OpinionPeriodListView, OpinionMessagesView
 
 urlpatterns = [
@@ -20,6 +21,7 @@ urlpatterns = [
     path('membership/leave', LeaveMessView.as_view(), name='user-membership-leave'),
     path('membership/switch', SwitchMembershipView.as_view(), name='user-membership-switch'),
     path('mess', MyMessView.as_view(), name='user-mess'),
+    path('season-summary', MySeasonSummaryView.as_view(), name='user-season-summary'),
     path('mess/location-search', MessLocationSearchView.as_view(), name='user-mess-location-search'),
     path('join-requests', JoinRequestView.as_view(), name='user-join-requests'),
     path('join-requests/<int:pk>', JoinRequestView.as_view(), name='user-join-request-cancel'),

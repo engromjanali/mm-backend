@@ -1,5 +1,6 @@
 import re
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core import mail
 from django.urls import reverse
@@ -107,7 +108,7 @@ class AuthenticationAPITests(APITestCase):
 
         response = self.client.post(
             reverse("auth_management:change-password"),
-            {"otp": otp, "password": "AnotherStrong!234"},
+            {"type": "email", "email": user.email, "otp": otp, "password": "AnotherStrong!234"},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -116,20 +117,22 @@ class AuthenticationAPITests(APITestCase):
 
         reused = self.client.post(
             reverse("auth_management:change-password"),
-            {"otp": otp, "password": "ThirdStrong!234"},
+            {"type": "email", "email": user.email, "otp": otp, "password": "ThirdStrong!234"},
             format="json",
         )
         self.assertEqual(reused.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_forget_password_accepts_phone_type(self):
         user = self.create_user()
-        response = self.client.post(
-            reverse("auth_management:forget-password"),
-            {"type": "phone", "phone": user.phone},
-            format="json",
-        )
+        with patch("AuthManagement.views.send_sms") as send_sms:
+            response = self.client.post(
+                reverse("auth_management:forget-password"),
+                {"type": "phone", "phone": user.phone},
+                format="json",
+            )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(mail.outbox), 1)
+        send_sms.assert_called_once()
+        self.assertEqual(len(mail.outbox), 0)
 
     def test_forget_password_requires_matching_identifier(self):
         self.create_user()
@@ -150,7 +153,7 @@ class AuthenticationAPITests(APITestCase):
         )
         response = self.client.post(
             reverse("auth_management:change-password"),
-            {"otp": otp, "password": "AnotherStrong!234"},
+            {"type": "email", "email": user.email, "otp": otp, "password": "AnotherStrong!234"},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

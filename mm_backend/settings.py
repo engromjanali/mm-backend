@@ -284,5 +284,12 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_SSL = os.getenv('EMAIL_USE_SSL', 'False').lower() in {'1', 'true', 'yes'}
 EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '20'))
 
+# SMS gateways (password reset codes by phone) are set up in the Django admin:
+# Auth Management > Sms gateways. No active gateway: DEBUG logs the SMS, production answers 503.
+# Each SMS costs money: at most this many reset codes per account per day,
+# and at least this long between two codes.
+PASSWORD_RESET_SMS_DAILY_LIMIT = 5
+PASSWORD_RESET_SMS_COOLDOWN_SECONDS = 60
+
 # Service-account JSON or base64-encoded JSON; keep the key in environment configuration.
 FIREBASE_SERVICE_ACCOUNT_JSON = os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON', '')

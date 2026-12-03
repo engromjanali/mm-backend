@@ -226,8 +226,9 @@ class RefreshTokenSerializer(AliasInputMixin, serializers.Serializer):
     refresh_token = serializers.CharField()
 
 
-class ChangePasswordSerializer(AliasInputMixin, serializers.Serializer):
-    input_aliases = {"OTP": "otp", "Password": "password"}
+class ChangePasswordSerializer(ForgotPasswordSerializer):
+    """The emailed code plus the email or phone of the account it was sent for."""
+    input_aliases = {**ForgotPasswordSerializer.input_aliases, "OTP": "otp", "Password": "password"}
     otp = serializers.RegexField(regex=r"^\d{6}$")
     password = serializers.CharField(write_only=True)
 

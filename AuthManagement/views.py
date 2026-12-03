@@ -1,3 +1,4 @@
+import hmac
 import secrets
 from smtplib import SMTPException
 from datetime import timedelta
@@ -22,6 +23,7 @@ from .authentication import (
 )
 from .google_auth import verify_google_id_token
 from .models import PasswordResetOTP
+from .sms import SmsUnavailable, send_sms
 from .serializers import (
     ChangePasswordSerializer,
     ForgotPasswordSerializer,
@@ -37,6 +39,26 @@ User = get_user_model()
 
 def testfunc(request):
     return HttpResponse("this is a test api")
+
+def find_user_by_identifier(validated_data):
+    """The active user matching the serializer's ``type`` + email/phone, or ``None``."""
+    users = User.objects.filter(is_active=True)
+    if validated_data["type"] == "phone":
+        return users.filter(phone__in=phone_candidates(validated_data["phone"])).first()
+    return users.filter(email__iexact=validated_data["email"]).first()
+
+
+def phone_candidates(phone):
+    """
+    ``phone`` (E.164, e.g. ``+8801712345678``) plus the forms older app builds
+    saved at sign-up with the trunk zero kept after the dial code
+    (``+88001712345678``), for dial codes of 1-3 digits.
+    """
+    candidates = {phone}
+    if phone.startswith("+"):
+        candidates.update(f"{phone[:1 + size]}0{phone[1 + size:]}" for size in (1, 2, 3))
+    return candidates
+
 
 def authentication_response(user, message):
     return {
@@ -174,32 +196,34 @@ class RefreshTokenView(APIView):
 
 
 class ForgotPasswordView(APIView):
+    """
+    POST /api/v1/auth/forgot-password  {type: "email", email} | {type: "phone", phone}
+
+    Sends a 6-digit reset code: by email for ``type: email``, by SMS
+    (the active ``SmsGateway``) for ``type: phone``. The answer is the same whether or not the
+    account exists.
+    """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        sign_in_type = serializer.validated_data["type"]
-        identifier = serializer.validated_data[sign_in_type]
-        lookup = {f"{sign_in_type}__iexact": identifier}
-        user = User.objects.filter(**lookup, is_active=True).first()
+        user = find_user_by_identifier(serializer.validated_data)
+        if serializer.validated_data["type"] == "phone":
+            return self._send_by_sms(user, serializer.validated_data["phone"])
+        return self._send_by_email(user)
 
+    def _send_by_email(self, user):
         # Open the mail connection for every request, so transport failures do
         # not reveal whether the requested account exists.
         try:
             with get_connection() as connection:
-                if user:
+                if user and user.email:
                     with transaction.atomic():
-                        PasswordResetOTP.objects.filter(user=user, used_at__isnull=True).update(
-                            used_at=timezone.now()
-                        )
-                        otp = self._create_unique_otp(user)
+                        otp = self._replace_code(user)
                         sent = send_mail(
                             subject="Your password reset code",
-                            message=(
-                                f"Your password reset code is {otp}. "
-                                f"It expires in {settings.PASSWORD_RESET_OTP_LIFETIME_MINUTES} minutes."
-                            ),
+                            message=self._message(otp),
                             from_email=settings.DEFAULT_FROM_EMAIL,
                             recipient_list=[user.email],
                             fail_silently=False,
@@ -212,10 +236,39 @@ class ForgotPasswordView(APIView):
                 {"message": "Password reset email is temporarily unavailable. Please try again later."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+        return Response({"message": "If the email is registered, a reset code has been sent."})
 
-        return Response(
-            {"message": "If the email is registered, a reset code has been sent."}
-        )
+    def _send_by_sms(self, user, phone):
+        # SMS costs money: a quiet no-op past the per-account limits, so the
+        # answer still doesn't reveal whether the account exists.
+        if user and self._may_text(user):
+            try:
+                with transaction.atomic():
+                    send_sms(phone, self._message(self._replace_code(user)))
+            except SmsUnavailable:
+                return Response(
+                    {"message": "Password reset SMS is temporarily unavailable. Please try again later."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+        return Response({"message": "If the phone number is registered, a reset code has been sent."})
+
+    @staticmethod
+    def _may_text(user):
+        now = timezone.now()
+        recent = PasswordResetOTP.objects.filter(user=user, created_at__gte=now - timedelta(days=1))
+        if recent.count() >= settings.PASSWORD_RESET_SMS_DAILY_LIMIT:
+            return False
+        return not recent.filter(created_at__gte=now - timedelta(seconds=settings.PASSWORD_RESET_SMS_COOLDOWN_SECONDS)).exists()
+
+    @staticmethod
+    def _message(otp):
+        return f"Your Mess Pilot password reset code is {otp}. It expires in {settings.PASSWORD_RESET_OTP_LIFETIME_MINUTES} minutes."
+
+    @classmethod
+    def _replace_code(cls, user):
+        """Retires the account's open codes and returns a new one (call inside a transaction)."""
+        PasswordResetOTP.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
+        return cls._create_unique_otp(user)
 
     @staticmethod
     def _create_unique_otp(user):
@@ -233,28 +286,46 @@ class ForgotPasswordView(APIView):
 
 
 class ChangePasswordView(APIView):
+    """
+    POST /api/v1/auth/change-password
+         {type: "email"|"phone", email|phone, otp, password}
+
+    The code only works for the account it was sent for, and dies after
+    ``PasswordResetOTP.MAX_ATTEMPTS`` wrong guesses.
+    """
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         serializer = ChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        user = find_user_by_identifier(serializer.validated_data)
 
-        digest = PasswordResetOTP.digest(serializer.validated_data["otp"])
         with transaction.atomic():
+            # Forgot-password retires older codes, so an account has at most one live code.
             reset = (
                 PasswordResetOTP.objects.select_for_update()
-                .select_related("user")
-                .filter(otp_digest=digest)
+                .filter(user=user, used_at__isnull=True, expires_at__gt=timezone.now())
                 .first()
-            )
-            if not reset or not reset.is_valid:
+            ) if user else None
+            if not reset:
                 return Response(
                     {"otp": ["The reset code is invalid or has expired."]},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if not hmac.compare_digest(reset.otp_digest, PasswordResetOTP.digest(serializer.validated_data["otp"])):
+                reset.attempts += 1
+                if reset.attempts >= PasswordResetOTP.MAX_ATTEMPTS:
+                    reset.used_at = timezone.now()
+                reset.save(update_fields=["attempts", "used_at"])
+                message = (
+                    "Too many wrong codes. Request a new reset code."
+                    if reset.used_at else
+                    "The reset code is incorrect."
+                )
+                return Response({"otp": [message]}, status=status.HTTP_400_BAD_REQUEST)
 
-            reset.user.set_password(serializer.validated_data["password"])
-            reset.user.save(update_fields=["password"])
+            user.set_password(serializer.validated_data["password"])
+            user.save(update_fields=["password"])
             reset.used_at = timezone.now()
             reset.save(update_fields=["used_at"])
 

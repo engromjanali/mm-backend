@@ -63,13 +63,22 @@ does not revoke stateless JWTs on the server.
 {"type": "email", "email": "member@example.com"}
 ```
 
-Use the delivered code with `POST {{base_url}}/api/v1/auth/change-password`:
+`{"type": "email", ...}` emails the code. `{"type": "phone", "phone": "+8801712345678"}`
+texts it through the SMS gateway marked active in the Django admin (Auth Management >
+Sms gateways: SendMySMS or SSL Wireless), at most
+5 codes per account per day and one per minute. Use the delivered code with
+`POST {{base_url}}/api/v1/auth/change-password`, naming the same account:
 
 ```json
-{"otp": "123456", "password": "your-new-password"}
+{"type": "email", "email": "member@example.com", "otp": "123456", "password": "your-new-password"}
 ```
 
-Codes expire after the configured lifetime and are single use. A mail-delivery
+```json
+{"type": "phone", "phone": "+8801712345678", "otp": "123456", "password": "your-new-password"}
+```
+
+Codes expire after the configured lifetime, are single use, work only for the account
+they were sent for, and stop working after 5 wrong guesses. A mail or SMS delivery
 failure returns `503`; see [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) for SMTP setup.
 
 ## Memberships and current context

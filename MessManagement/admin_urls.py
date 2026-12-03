@@ -7,9 +7,13 @@ from .membership_views import (
     AdminJoinRequestListView,
     AdminMemberListView,
     AdminMemberStatusView,
+    AdminTemporaryMemberView,
     AdminTransferOwnershipView,
+    AdminTransferRecordsView,
+    AdminTransferTargetsView,
     MemberLookupView,
 )
+from .summary_views import AdminMemberSeasonSummaryView, AdminSeasonSummaryView
 from .notice_views import AdminNoticeCreateView, AdminNoticeDetailView, AdminNoticePinView
 from MessManagement.opinion_views import AdminOpinionPeriodCreateView, AdminOpinionPeriodDetailView, AdminOpinionPublishView
 from .season_views import (
@@ -22,15 +26,20 @@ from .season_views import (
 )
 
 urlpatterns = [
+    path('season-summary', AdminSeasonSummaryView.as_view(), name='admin-season-summary'),
+    path('season-summary/members/<int:pk>', AdminMemberSeasonSummaryView.as_view(), name='admin-member-season-summary'),
     path('member-lookup', MemberLookupView.as_view(), name='admin-member-lookup'),
     path('invites', AdminInviteView.as_view(), name='admin-invites'),
     path('join-requests', AdminJoinRequestListView.as_view(), name='admin-join-requests'),
     path('join-requests/decision', AdminJoinRequestDecisionView.as_view(), name='admin-join-request-decision'),
     path('members', AdminMemberListView.as_view(), name='admin-members'),
+    path('members/temporary', AdminTemporaryMemberView.as_view(), name='admin-member-temporary'),
+    path('members/transfer-targets', AdminTransferTargetsView.as_view(), name='admin-member-transfer-targets'),
     path('members/<int:pk>/disable', AdminMemberStatusView.as_view(disable=True), name='admin-member-disable'),
     path('members/<int:pk>/enable', AdminMemberStatusView.as_view(disable=False), name='admin-member-enable'),
     path('members/<int:pk>/acting-manager', AdminActingManagerView.as_view(), name='admin-member-acting-manager'),
     path('members/<int:pk>/transfer-ownership', AdminTransferOwnershipView.as_view(), name='admin-member-transfer-ownership'),
+    path('members/<int:pk>/transfer-records', AdminTransferRecordsView.as_view(), name='admin-member-transfer-records'),
     path('seasons', AdminSeasonListView.as_view(), name='admin-seasons'),
     path('seasons/auto-create', AdminSeasonAutoCreateView.as_view(), name='admin-season-auto-create'),
     path('seasons/<int:pk>', AdminSeasonDetailView.as_view(), name='admin-season-detail'),

@@ -113,3 +113,29 @@ class CostAPITests(APITestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data['member_photo'], self.alice.photo.url)
         self.assertEqual(response.data['member_name'], self.alice.full_name)
+
+    def test_list_filters_run_on_the_server_and_totals_follow_them(self):
+        self.add(items=[{'product': 'Rice', 'price': '100'}])
+        self.add(items=[{'product': 'Oil', 'price': '50'}, {'product': 'Salt', 'price': '10'}], member=self.manager_member)
+        self.client.force_authenticate(user=self.alice)
+
+        everything = self.client.get('/api/v1/user/costs').data
+        self.assertEqual((everything['summary']['entries'], everything['summary']['total'], everything['summary']['items']), (2, 160.0, 3))
+
+        by_member = self.client.get('/api/v1/user/costs', {'member_id': self.alice_member.id}).data
+        self.assertEqual([c['member_id'] for c in by_member['data']], [self.alice_member.id])
+        self.assertEqual((by_member['summary']['entries'], by_member['summary']['total'], by_member['summary']['items']), (1, 100.0, 1))
+
+        mine = self.client.get('/api/v1/user/costs', {'mine': 'true'}).data
+        self.assertEqual([c['member_id'] for c in mine['data']], [self.alice_member.id])
+
+        by_day = self.client.get('/api/v1/user/costs', {'date': self.today}).data
+        self.assertEqual(by_day['summary']['entries'], 2)
+        none = self.client.get('/api/v1/user/costs', {'start_date': '01-01-2000', 'end_date': '02-01-2000'}).data
+        self.assertEqual((none['data'], none['summary']['entries'], none['summary']['total']), ([], 0, 0.0))
+
+    def test_list_filter_errors_are_specific(self):
+        self.client.force_authenticate(user=self.alice)
+        self.assertEqual(str(self.client.get('/api/v1/user/costs', {'member_id': 'abc'}).data['member_id']), 'member_id must be a number.')
+        self.assertIn('start_date', self.client.get('/api/v1/user/costs', {'start_date': '05-01-2026', 'end_date': '01-01-2026'}).data)
+
