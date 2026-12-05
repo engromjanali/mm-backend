@@ -14,6 +14,7 @@ chosen day of each month and switches the members to it. It runs nightly just
 after midnight Bangladesh time (``/api/v1/cron/create-scheduled-seasons``, or the
 ``create_scheduled_seasons`` command).
 """
+from django.db import transaction
 from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 from rest_framework import permissions, status
@@ -23,6 +24,7 @@ from rest_framework.views import APIView
 
 from CostManagement.models import Cost
 from DepositManagement.models import Deposit
+from AuthManagement.notifications import notify_season
 from MealManagement.models import Meals
 from MealManagement.utils import DATE_OUTPUT_FORMAT, parse_date_value
 from .membership_views import get_managed_membership, membership_state
@@ -144,7 +146,9 @@ class AdminSeasonListView(APIView):
             if source is None:
                 raise ValidationError({"source_season_id": "That season isn't in this mess."})
 
-        season, carried = start_season(mess, name, start_date, source)
+        with transaction.atomic():
+            season, carried = start_season(mess, name, start_date, source)
+            notify_season('created', season, request.user)
         season = _mess_season(manager, season.pk)
         return Response(
             {"message": f"{name} created with {carried} members.", "season": season_json(season, manager.season_id)},
@@ -213,7 +217,9 @@ class AdminSeasonEndView(APIView):
             raise ValidationError({"detail": f"{season.name} has records up to {_fmt(last)}, so it can't end today."})
 
         season.end_date = today
-        season.save(update_fields=['end_date', 'updated_at'])
+        with transaction.atomic():
+            season.save(update_fields=['end_date', 'updated_at'])
+            notify_season('ended', season, request.user)
         return Response({
             "message": f"{season.name} ended. Nothing can be added after {_fmt(today)}.",
             "season": season_json(season, manager.season_id),

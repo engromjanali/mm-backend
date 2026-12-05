@@ -13,7 +13,7 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from AuthManagement.models import PushDevice
+from AuthManagement.models import Notification, PushDevice
 from MessManagement.models import MessMemberShip, MessSeason
 
 logger = logging.getLogger(__name__)
@@ -141,30 +141,64 @@ def notice_notification_content(notice_title):
     return {'title': 'New Notice', 'body': body}
 
 
-def send_notice_notification(notice_id, season_id, notice_title):
-    # Never roll back a published notice because the push provider is unavailable.
+NOTIFICATION_BATCH = 500
+# Kinds of notification a user can turn push off for: category -> the first part
+# of its types. News about the user's own membership and role isn't listed, so
+# it is always pushed.
+PUSH_CATEGORIES = {
+    'notice': ('notice',),
+    'meal': ('meal', 'meal_request'),
+    'money': ('deposit', 'fund', 'cost'),
+    'poll': ('poll',),
+    'season': ('season',),
+}
+DEAD_TOKEN_ERRORS = {'UnregisteredError', 'SenderIdMismatchError'}
+
+
+def push_category(type):
+    """The category [type] can be muted under, or None when it can't be."""
+    prefix = type.split('.', 1)[0]
+    return next((category for category, prefixes in PUSH_CATEGORIES.items() if prefix in prefixes), None)
+
+
+def notification_push_data(item):
+    """What the app gets with a push: enough to open the notification, nothing private."""
+    data = {'notification_id': str(item.id), 'notification_type': item.type, 'season_id': str(item.season_id or '')}
+    if item.entity_type == 'notice':
+        # What apps released before the notification inbox rewrite read.
+        data.update(type='notice', notice_id=str(item.entity_id))
+    return data
+
+
+def send_notifications_push(notification_ids):
+    """Sends each saved notification straight to its user's devices.
+
+    Not through topics: a topic can be joined by any client, and a notification
+    can carry one member's amounts. Never raises, so the action that caused the
+    notification is not undone when the push provider is down.
+    """
     try:
-        season = MessSeason.objects.filter(pk=season_id, is_disabled=False).first()
-        if not season:
-            return
-        topic = season_topic(season_id)
-        eligible_users = set(MessMemberShip.objects.filter(
-            season=season, status='active', left_at__isnull=True, user__is_active=True, user__current_season_id=season.id,
-        ).values_list('user_id', flat=True))
-        # Reconcile even when a member's app is closed. Fail closed: if removal
-        # fails, do not send a notice to a topic containing a former member.
-        with transaction.atomic():
-            devices = list(PushDevice.objects.select_for_update().filter(
-                Q(user_id__in=eligible_users) | Q(topics__icontains=f'"{topic}"'),
-            ).order_by('pk'))
-            current_topics = eligible_topic_sets({device.user_id for device in devices})
-            for device in devices:
-                update_topics(device, current_topics.get(device.user_id, set()))
-            messaging = firebase_messaging()
-            messaging.send(messaging.Message(
-                topic=topic,
-                notification=messaging.Notification(**notice_notification_content(notice_title)),
-                data={'type': 'notice', 'notice_id': str(notice_id), 'season_id': str(season_id)},
-            ))
+        items = list(Notification.objects.filter(pk__in=notification_ids).select_related('user'))
+        # A muted kind stays in the inbox; only its push is left out.
+        items = [item for item in items if push_category(item.type) not in item.user.muted_notifications]
+        tokens_by_user = {}
+        for user_id, token in PushDevice.objects.filter(user_id__in={item.user_id for item in items}).order_by('pk').values_list('user_id', 'token'):
+            tokens_by_user.setdefault(user_id, []).append(token)
+        messaging = None
+        pending = []
+        for item in items:
+            for token in tokens_by_user.get(item.user_id, []):
+                pending.append((token, item))
+        for start in range(0, len(pending), NOTIFICATION_BATCH):
+            batch = pending[start:start + NOTIFICATION_BATCH]
+            messaging = messaging or firebase_messaging()
+            messages = [
+                messaging.Message(token=token, notification=messaging.Notification(title=item.title, body=item.description), data=notification_push_data(item))
+                for token, item in batch
+            ]
+            response = messaging.send_each(messages)
+            for (token, _), result in zip(batch, response.responses):
+                if not result.success and type(result.exception).__name__ in DEAD_TOKEN_ERRORS:
+                    PushDevice.objects.filter(token=token).delete()
     except Exception:
-        logger.warning('Notice %s push delivery failed', notice_id)
+        logger.warning('Notification push delivery failed for %s notifications', len(notification_ids))

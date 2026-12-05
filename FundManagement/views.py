@@ -10,11 +10,13 @@ the manager or acting manager can change it.
 User endpoints live under ``/api/v1/user/`` and manager endpoints under
 ``/api/v1/admin/``.
 """
+from django.db import transaction
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from AuthManagement.notifications import notify_fund_added
 from MealManagement.utils import DATE_INPUT_FORMATS, apply_date_filters
 from MessManagement.membership_views import get_managed_membership
 from MessManagement.utils import get_current_access, signed_amount_summary
@@ -90,13 +92,16 @@ class AdminFundCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        fund = Fund.objects.create(
-            mess=manager.mess,
-            recorded_by=request.user,
-            amount=data['amount'],
-            date=data.get('date') or Fund._meta.get_field('date').get_default(),
-            description=data.get('note') or '',
-        )
+        with transaction.atomic():
+            fund = Fund.objects.create(
+                mess=manager.mess,
+                recorded_by=request.user,
+                amount=data['amount'],
+                date=data.get('date') or Fund._meta.get_field('date').get_default(),
+                description=data.get('note') or '',
+            )
+            fund.refresh_from_db()
+            notify_fund_added(fund, manager.season, request.user)
         return Response(fund_json(mess_funds(manager.mess).get(id=fund.id)), status=status.HTTP_201_CREATED)
 
 

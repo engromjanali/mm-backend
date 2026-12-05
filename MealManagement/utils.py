@@ -108,29 +108,6 @@ def season_meal_rate(season):
     return meal_rate, total_meals, total_cost
 
 
-def get_pagination_params(request, default_limit=20):
-    """
-    Reads `limit` / `offset` query params using the same 1-based `offset`
-    (page number) convention as the rest of the project.
-    """
-    try:
-        limit = int(request.query_params.get('limit', default_limit))
-        if limit < 1:
-            limit = default_limit
-    except (TypeError, ValueError):
-        limit = default_limit
-
-    try:
-        offset = int(request.query_params.get('offset', 1))
-        if offset < 1:
-            offset = 1
-    except (TypeError, ValueError):
-        offset = 1
-
-    start = (offset - 1) * limit
-    return limit, offset, start, start + limit
-
-
 def apply_date_filters(queryset, request):
     """
     Applies the `date` / `start_date` / `end_date` query params to a Meals

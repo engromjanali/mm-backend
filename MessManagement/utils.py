@@ -9,7 +9,6 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied
 
 from AuthManagement.models import User
 from .models import INVITE_AND_REQUEST_LIFETIME, Mess, MessMemberShip, MessMemberShipInvitation, MessMemberShipRequest, MessSeason
@@ -60,50 +59,6 @@ class SeasonAccessContext:
     @property
     def id(self):
         return self.membership_id
-
-
-def get_verified_membership_and_season(request, require_write=False):
-    """
-    Extracts Membership ID and Session ID from request headers,
-    verifies a non-disabled membership for request.user and valid season for the mess,
-    and enforces role permissions for write operations (Manager or Acting Manager).
-    """
-    # 1. Extract Membership ID & Session ID headers (supporting multiple casing conventions)
-    membership_id = (
-        request.headers.get('Membership-ID') or
-        request.headers.get('membership_id') or
-        request.headers.get('membership-id') or
-        request.headers.get('X-Membership-ID') or
-        request.META.get('HTTP_MEMBERSHIP_ID')
-    )
-    session_id = (
-        request.headers.get('Session-ID') or
-        request.headers.get('session_id') or
-        request.headers.get('session-id') or
-        request.headers.get('X-Session-ID') or
-        request.META.get('HTTP_SESSION_ID')
-    )
-
-    if not session_id:
-        raise PermissionDenied("Session-ID header is required.")
-
-    try:
-        membership_id = int(membership_id) if membership_id else None
-        session_id = int(session_id)
-    except (ValueError, TypeError):
-        raise PermissionDenied("Membership-ID and Session-ID headers must be valid integers.")
-
-    season = MessSeason.objects.select_related('mess').filter(id=session_id).first()
-    if not season:
-        raise PermissionDenied("Invalid session ID.")
-    membership = MessMemberShip.objects.filter(id=membership_id, user=request.user, season=season, status__in=['active', 'left']).first() if membership_id else None
-    context = SeasonAccessContext(request.user, season, membership)
-    if not membership and not context.is_manager and not context.is_acting_manager:
-        raise PermissionDenied("You don't have access to this season.")
-    if require_write and not context.is_manager and not context.is_acting_manager:
-        raise PermissionDenied("Only Manager or Acting Manager can perform this write operation.")
-
-    return membership or context, season
 
 
 def usable_memberships(user):

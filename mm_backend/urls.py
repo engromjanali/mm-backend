@@ -65,10 +65,4 @@ urlpatterns = [
     path('api/v1/admin/', include('FeedbackManagement.admin_urls')),
     # Scheduled jobs (Vercel Cron, secret-protected)
     path('api/v1/cron/', include('MessManagement.cron_urls')),
-    path('api/v1/mess/', include('MessManagement.urls')),
-    path('api/v1/notice/', include('MessManagement.notice_urls')),
-    path('api/v1/cost/', include('CostManagement.urls')),
-    path('api/v1/meal/', include('MealManagement.urls')),
-    path('api/v1/fund/', include('FundManagement.urls')),
-    path('api/v1/deposit/', include('DepositManagement.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

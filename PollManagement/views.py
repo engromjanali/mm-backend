@@ -17,6 +17,7 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from AuthManagement.notifications import notify_poll
 from MealManagement.utils import parse_date_value
 from MessManagement.membership_views import MANAGER_ROLES, get_managed_membership
 from MessManagement.models import MessMemberShip
@@ -370,6 +371,7 @@ class AdminPollListCreateView(APIView):
                 PollOption(poll=poll, text=text, position=index)
                 for index, text in enumerate(options)
             ])
+            notify_poll('created', poll, request.user)
         poll = Poll.objects.select_related('season__mess', 'created_by').prefetch_related(_options_prefetch()).get(pk=poll.pk)
         return Response(_poll_payload(poll, manager, True), status=status.HTTP_201_CREATED)
 
@@ -421,7 +423,9 @@ class AdminPollDetailView(APIView):
             now = timezone.now()
             poll.cancelled_at = now
             poll.manually_closed_at = poll.manually_closed_at or now
-            poll.save(update_fields=['cancelled_at', 'manually_closed_at', 'updated_at'])
+            with transaction.atomic():
+                poll.save(update_fields=['cancelled_at', 'manually_closed_at', 'updated_at'])
+                notify_poll('cancelled', poll, request.user)
             return Response({'id': poll.id, 'status': 'cancelled', 'message': 'Poll cancelled. Existing votes are kept.'})
         poll.delete()
         return Response({'id': pk, 'status': 'deleted', 'message': 'Poll deleted.'})
@@ -438,8 +442,12 @@ class AdminPollCloseView(APIView):
         serializer = PollCloseSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         closed = serializer.validated_data['closed']
+        newly_closed = closed and not poll.is_closed
         poll.manually_closed_at = timezone.now() if closed else None
-        poll.save(update_fields=['manually_closed_at', 'updated_at'])
+        with transaction.atomic():
+            poll.save(update_fields=['manually_closed_at', 'updated_at'])
+            if newly_closed:
+                notify_poll('closed', poll, request.user)
         poll = Poll.objects.select_related('season__mess', 'created_by').prefetch_related(_options_prefetch()).get(pk=poll.pk)
         return Response(_poll_payload(poll, manager, True))
 

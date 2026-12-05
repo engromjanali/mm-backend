@@ -16,6 +16,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from AuthManagement.notifications import notify_cost_added
 from MealManagement.utils import DATE_INPUT_FORMATS, apply_date_filters, validate_date_in_season
 from MessManagement.membership_views import get_managed_membership
 from MessManagement.models import MessMemberShip
@@ -167,6 +168,8 @@ class AdminCostCreateView(APIView):
             cost.save()
             replace_items(cost, data['items'])
             cost.save(update_fields=['amount'])
+            cost.refresh_from_db()
+            notify_cost_added(cost, request.user)
         return Response(cost_json(season_costs(manager.season).get(id=cost.id)), status=status.HTTP_201_CREATED)
 
 
