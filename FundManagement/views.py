@@ -16,6 +16,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from AuthManagement.notifications import notify_fund_added
 from MealManagement.utils import DATE_INPUT_FORMATS, apply_date_filters
 from MessManagement.membership_views import get_managed_membership
@@ -28,7 +29,7 @@ def fund_json(fund):
         "id": fund.id,
         "amount": float(fund.amount),
         "type": "debit" if fund.amount < 0 else "credit",
-        "date": fund.date.isoformat(),
+        "date": api_day(fund.date),
         "note": fund.description or "",
         "recorded_by": fund.recorded_by.full_name if fund.recorded_by else None,
         "created_at": fund.created_at,

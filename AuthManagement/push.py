@@ -74,6 +74,11 @@ def notice_notification_content(notice_title):
 
 
 NOTIFICATION_BATCH = 500
+# Pushed without sound, vibration or a pop-up: they only appear in the tray.
+# By the first part of the type, as below.
+SILENT_TYPES = ('cost',)
+# The Android channel the app creates for them.
+SILENT_CHANNEL = 'quiet'
 # Kinds of notification a user can turn push off for: category -> the first part
 # of its types. News about the user's own membership and role isn't listed, so
 # it is always pushed.
@@ -93,9 +98,27 @@ def push_category(type):
     return next((category for category, prefixes in PUSH_CATEGORIES.items() if prefix in prefixes), None)
 
 
+def is_silent(type):
+    return type.split('.', 1)[0] in SILENT_TYPES
+
+
+def delivery_options(messaging, item):
+    """The platform settings of [item]'s push; none for an ordinary one."""
+    if not is_silent(item.type):
+        return {}
+    return {
+        'android': messaging.AndroidConfig(priority='normal', notification=messaging.AndroidNotification(channel_id=SILENT_CHANNEL)),
+        # iOS plays no sound unless one is named; `passive` also keeps the screen dark.
+        'apns': messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(custom_data={'interruption-level': 'passive'}))),
+    }
+
+
 def notification_push_data(item):
     """What the app gets with a push: enough to open the notification, nothing private."""
     data = {'notification_id': str(item.id), 'notification_type': item.type, 'season_id': str(item.season_id or '')}
+    if is_silent(item.type):
+        # Tells the app to show it quietly while it is open.
+        data['silent'] = 'true'
     if item.entity_type == 'notice':
         # What apps released before the notification inbox rewrite read.
         data.update(type='notice', notice_id=str(item.entity_id))
@@ -125,7 +148,7 @@ def send_notifications_push(notification_ids):
             batch = pending[start:start + NOTIFICATION_BATCH]
             messaging = messaging or firebase_messaging()
             messages = [
-                messaging.Message(token=token, notification=messaging.Notification(title=item.title, body=item.description), data=notification_push_data(item))
+                messaging.Message(token=token, notification=messaging.Notification(title=item.title, body=item.description), data=notification_push_data(item), **delivery_options(messaging, item))
                 for token, item in batch
             ]
             response = messaging.send_each(messages)

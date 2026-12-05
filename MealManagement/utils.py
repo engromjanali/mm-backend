@@ -10,7 +10,7 @@ from .models import Meals
 
 # `10-10-2020` (day-month-year) is the format the meal APIs are documented with.
 # The ISO form is accepted too so browser date inputs work without conversion.
-DATE_INPUT_FORMATS = ['%d-%m-%Y', '%Y-%m-%d', '%d/%m/%Y', '%Y/%m/%d']
+DATE_INPUT_FORMATS = ['%d-%m-%Y', '%Y-%m-%d', '%d/%m/%Y', '%Y/%m/%d', '%Y-%m-%dT00:00:00Z']
 DATE_OUTPUT_FORMAT = '%d-%m-%Y'
 
 # Meal counts per slot: 0–3 in half-meal steps, matching the app's stepper.

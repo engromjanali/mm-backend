@@ -54,7 +54,7 @@ class EventNotificationTests(APITestCase):
         # The manager entered it, so isn't told about their own meal.
         self.assertEqual(self.received(self.manager), [])
         added = Notification.objects.get(user=self.rahim)
-        self.assertEqual(added.params, {'date': day, 'breakfast': '0', 'lunch': '1', 'dinner': '0.5'})
+        self.assertEqual(added.params, {'date': f'{day}T00:00:00Z', 'breakfast': '0', 'lunch': '1', 'dinner': '0.5'})
 
         body = {'member_id': self.rahim_membership.id, 'date': day, 'lunch': 1}
         self.assertEqual(self.client.patch('/api/v1/admin/meals', body, format='json').status_code, 200)
@@ -94,12 +94,30 @@ class EventNotificationTests(APITestCase):
         self.assertEqual(self.received(self.manager), [])
         self.assertEqual(Notification.objects.first().params['amount'], '-200.00')
 
-    def test_costs_notify_once_a_day(self):
+    def test_every_cost_entry_notifies(self):
         cost = {'member_id': self.rahim_membership.id, 'items': [{'product': 'Rice', 'price': '500'}]}
         self.post('/api/v1/admin/costs', cost)
         self.post('/api/v1/admin/costs', cost)
-        self.assertEqual(self.received(self.karim), ['cost.added'])
-        self.assertEqual(self.received(self.rahim), ['cost.added'])
+        self.assertEqual(self.received(self.karim), ['cost.added', 'cost.added'])
+        self.assertEqual(self.received(self.rahim), ['cost.added', 'cost.added'])
+
+    def test_cost_changes_and_deletions_notify(self):
+        entry = {'member_id': self.rahim_membership.id, 'items': [{'product': 'Rice', 'price': '500'}]}
+        created = self.post('/api/v1/admin/costs', entry)
+        url = f"/api/v1/admin/costs/{created['id']}"
+        self.assertEqual(self.client.patch(url, entry, format='json').status_code, 200)
+        self.assertEqual(self.received(self.karim), ['cost.added'], 'saving it as it was says nothing')
+        self.assertEqual(self.client.patch(url, {'items': [{'product': 'Rice', 'price': '550'}]}, format='json').status_code, 200)
+        self.assertEqual(self.client.patch(url, {'note': 'Market'}, format='json').status_code, 200)
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.assertEqual(self.received(self.karim), ['cost.added', 'cost.updated', 'cost.updated', 'cost.deleted'])
+        self.assertEqual(self.received(self.manager), [])
+
+        # The entry is gone, but the list is still worth opening.
+        self.client.force_authenticate(self.karim)
+        deleted = Notification.objects.get(user=self.karim, type='cost.deleted')
+        opened = self.client.post(f'/api/v1/user/notifications/{deleted.id}/open').data
+        self.assertEqual((opened['status'], opened['route']), ('ready', '/costs'))
 
     def test_a_rejected_write_notifies_nobody(self):
         response = self.client.post('/api/v1/admin/deposits', {'member_id': 999999, 'amount': '10'}, format='json')
@@ -249,12 +267,3 @@ class ReviewFixTests(APITestCase):
         self.assertEqual(self.client.patch(url, {'end_date': mess_today().isoformat()}, format='json').status_code, 200)
         self.client.patch(url, {'name': 'Renamed'}, format='json')
         self.assertEqual(self.received(self.rahim), ['season.ended'])
-
-    def test_the_cost_day_follows_the_mess_time_zone(self):
-        cost = {'member_id': self.rahim_membership.id, 'items': [{'product': 'Rice', 'price': '5'}]}
-        with patch('AuthManagement.notifications.mess_today', return_value=self.today):
-            self.post('/api/v1/admin/costs', cost)
-        with patch('AuthManagement.notifications.mess_today', return_value=self.today + timedelta(days=1)):
-            self.post('/api/v1/admin/costs', cost)
-        self.assertEqual(self.received(self.karim), ['cost.added', 'cost.added'])
-

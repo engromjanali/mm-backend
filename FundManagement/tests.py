@@ -90,7 +90,7 @@ class FundAPITests(APITestCase):
     def test_any_date_is_accepted_even_before_the_season(self):
         response = self.add('100', date='01-01-2000')
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual(response.data['date'], '2000-01-01')
+        self.assertEqual(response.data['date'], '2000-01-01T00:00:00Z')
 
     def test_funds_are_isolated_per_mess(self):
         fund_id = self.add('100').data['id']

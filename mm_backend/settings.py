@@ -261,6 +261,12 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Dates and times leave the API as UTC ending in `Z`; see mm_backend/api_format.py.
+    'DEFAULT_RENDERER_CLASSES': [
+        'mm_backend.api_format.ApiJSONRenderer',
+        'rest_framework.renderers.BrowsableAPIRenderer',
+    ],
+    'DATE_FORMAT': '%Y-%m-%dT00:00:00Z',
 }
 
 JWT_ALGORITHM = 'HS256'

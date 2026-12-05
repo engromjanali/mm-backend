@@ -15,6 +15,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import ApiJSONEncoder
 from ContentManagement.models import DEFAULT_LANGUAGE, LANGUAGES, AppSetting, ContentPage, Faq, SupportChannel
 
 SUPPORTED_LANGUAGES = {code for code, _ in LANGUAGES}
@@ -199,8 +200,8 @@ class PublicContentWebOrApiView(View):
                 "language": page.language,
                 "title": page.title,
                 "body": page.body,
-                "updated_at": page.updated_at.isoformat() if hasattr(page.updated_at, 'isoformat') else str(page.updated_at),
-            })
+                "updated_at": page.updated_at,
+            }, encoder=ApiJSONEncoder)  # The API's encoder, so timestamps read the same as everywhere else.
 
         body_html = format_content_to_html(page.body)
         setting = AppSetting.current()

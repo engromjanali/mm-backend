@@ -9,10 +9,11 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from AuthManagement.models import Notification, User
 from AuthManagement.push import PUSH_CATEGORIES, notice_notification_content, send_notifications_push
 from MessManagement.models import MessMemberShip, Notices
-from MessManagement.utils import _season_access, get_current_access, mess_today
+from MessManagement.utils import _season_access, get_current_access
 
 NOTICE_CREATED = 'notice.created'
 # How long notifications are kept: read ones for less than unread ones.
@@ -103,7 +104,7 @@ def _money(amount):
 
 
 def _meal_text(change, date, counts):
-    params = {'date': date.isoformat()}
+    params = {'date': api_day(date)}
     if change == 'deleted':
         body = f'Your meals for {_date_label(date)} were deleted.'
     else:
@@ -138,24 +139,28 @@ def notify_meals(season, changes, actor):
 
 def notify_deposit(change, *, season, member, deposit_id, amount, date, actor):
     """Tells one member about a deposit on their account. Their amounts reach nobody else."""
-    params = {'date': date.isoformat(), 'amount': _money(amount)}
+    params = {'date': api_day(date), 'amount': _money(amount)}
     return notify(type=f'deposit.{change}', entity_type='deposit', entity_id=deposit_id, season=season, recipients={member.user_id},
                   actor=actor, params=params, title=f'Deposit {change}', body=f'{params["amount"]} · {_date_label(date)}')
 
 
 def notify_fund_added(fund, season, actor):
-    params = {'date': fund.date.isoformat(), 'amount': _money(fund.amount)}
+    params = {'date': api_day(fund.date), 'amount': _money(fund.amount)}
     return notify(type='fund.added', entity_type='fund', entity_id=fund.id, season=season, actor=actor, params=params,
                   title='Mess fund updated', body=f'{params["amount"]} · {_date_label(fund.date)}')
 
 
-def notify_cost_added(cost, actor):
-    """At most one a day for each member, however many entries are recorded."""
-    # The mess's day, not the server's: UTC would start a new one at 6 AM in Bangladesh.
-    today = mess_today()
-    return notify(type='cost.added', entity_type='cost', entity_id=cost.id, season=cost.season, actor=actor,
-                  params={'date': cost.date.isoformat()}, dedupe_key=f'cost.added:{cost.season_id}:{today.isoformat()}',
-                  title='Shopping cost added', body=f'New shopping costs for {_date_label(cost.date)}.')
+_COST_TEXT = {
+    'added': 'New shopping costs for {date}.',
+    'updated': 'Shopping costs for {date} were changed.',
+    'deleted': 'Shopping costs for {date} were deleted.',
+}
+
+
+def notify_cost(change, cost, actor):
+    """Every change to an entry notifies; the push is silent (see `push.SILENT_TYPES`)."""
+    return notify(type=f'cost.{change}', entity_type='cost', entity_id=cost.id, season=cost.season, actor=actor,
+                  params={'date': api_day(cost.date)}, title=f'Shopping cost {change}', body=_COST_TEXT[change].format(date=_date_label(cost.date)))
 
 
 def notify_poll(change, poll, actor):
@@ -169,7 +174,7 @@ def notify_meal_request(change, campaign, actor):
     label = _date_label(campaign.date)
     body = f'Confirm your meals for {label}.' if change == 'opened' else f'Meal requests for {label} are closed.'
     return notify(type=f'meal_request.{change}', entity_type='meal_request', entity_id=campaign.id, season=campaign.mess_season,
-                  actor=actor, params={'date': campaign.date.isoformat()}, title=f'Meal request {change}', body=body)
+                  actor=actor, params={'date': api_day(campaign.date)}, title=f'Meal request {change}', body=body)
 
 
 _MEMBERSHIP_NEWS = {

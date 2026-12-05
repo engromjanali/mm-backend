@@ -95,7 +95,7 @@ class AdminMealApiTests(MealTestBase):
         self.assertEqual(response.data['summary']['total_meals'], 5.0)
         self.assertEqual(response.data['meal_rate'], 100.0)
         mine = next(e for e in response.data['entries'] if e['member_id'] == self.manager.id)
-        self.assertEqual((mine['lunch'], mine['total'], mine['date']), (1.5, 3.5, self.DAY))
+        self.assertEqual((mine['lunch'], mine['total'], mine['date']), (1.5, 3.5, f'{self.DAY}T00:00:00Z'))
 
     def test_bulk_rejects_a_day_that_already_has_meals(self):
         self.assertEqual(self.bulk([self.row(self.manager)]).status_code, 201)
@@ -189,7 +189,7 @@ class MyMealApiTests(MealTestBase):
         self.assertEqual(mine.data['user_name'], 'Manager Mia')
         self.assertEqual(mine.data['meal_rate'], 100.0)
         self.assertEqual(mine.data['summary'], {'total_meals': 3.5, 'meal_cost': 350.0, 'days': 1})
-        self.assertEqual(mine.data['days'], [{'date': self.DAY, 'breakfast': 1.0, 'lunch': 1.5, 'dinner': 1.0, 'total': 3.5}])
+        self.assertEqual(mine.data['days'], [{'date': f'{self.DAY}T00:00:00Z', 'breakfast': 1.0, 'lunch': 1.5, 'dinner': 1.0, 'total': 3.5}])
 
 
 class MealRequestApiTests(MealTestBase):

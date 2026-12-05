@@ -17,6 +17,7 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from AuthManagement.notifications import notify_poll
 from MealManagement.utils import parse_date_value
 from MessManagement.membership_views import MANAGER_ROLES, get_managed_membership
@@ -143,7 +144,7 @@ def _payload(poll, counts, voter_counts, my_option_ids, eligible, membership, co
         'created_by_id': poll.created_by_id,
         'title': poll.title,
         'description': poll.description,
-        'poll_date': poll.poll_date.isoformat(),
+        'poll_date': api_day(poll.poll_date),
         'closes_at': poll.closes_at,
         'status': poll.status,
         'allow_multiple': poll.allow_multiple,

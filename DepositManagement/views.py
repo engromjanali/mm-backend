@@ -17,6 +17,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from MealManagement.utils import DATE_INPUT_FORMATS, parse_date_value, validate_date_in_season
 from AuthManagement.notifications import notify_deposit
 from MessManagement.membership_views import get_managed_membership
@@ -34,7 +35,7 @@ def deposit_json(deposit):
         "member_name": deposit.performed_by.user.full_name,
         "amount": float(deposit.amount),
         "type": "debit" if deposit.amount < 0 else "credit",
-        "date": deposit.date.isoformat(),
+        "date": api_day(deposit.date),
         "note": deposit.description or "",
         "payment_method": deposit.payment_method,
         "recorded_by": deposit.recorded_by.full_name if deposit.recorded_by else None,

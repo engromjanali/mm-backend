@@ -14,6 +14,14 @@ Settings, reading and keeping
 - `POST /api/v1/user/notifications/read-all` marks the caller's notifications read.
 - Read notifications older than 90 days and any older than 180 days are deleted by the nightly `expire-invites-and-requests` cron (no extra scheduled job).
 
+Silent pushes
+
+Cost notifications are delivered without sound or vibration: on Android through the app's `quiet` channel (normal priority), on iOS as `interruption-level: passive`. Their push data carries `silent=true` so the open app shows them quietly too. An app released before the channel existed shows them on its default channel, with sound.
+
+Dates and times
+
+The API writes every date and time in UTC ending in `Z` (`mm_backend/api_format.py`). A calendar date is that day's midnight, `2026-12-05T00:00:00Z`; clients read the day as written, without converting its zone.
+
 Events that notify
 
 | Event (`type`) | Receivers | App route |
@@ -22,7 +30,7 @@ Events that notify
 | `meal.added`, `meal.updated`, `meal.deleted` | the member whose meals changed | `/meals/mine` |
 | `deposit.added`, `deposit.updated`, `deposit.deleted` | the member the deposit belongs to | `/deposits` |
 | `fund.added` | the season's members | `/funds` |
-| `cost.added` | the season's members, at most one a day | `/costs` |
+| `cost.added`, `cost.updated`, `cost.deleted` (every entry and change, **silent push**) | the season's members | `/costs` |
 | `poll.created`, `poll.closed`, `poll.cancelled` | the season's members | `/polls/<id>` |
 | `meal_request.opened`, `meal_request.closed` | the season's members | `/meals/request` |
 | `join.approved` | the person who asked | `/mess` |

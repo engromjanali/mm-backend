@@ -9,6 +9,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from AuthManagement.notifications import notify_meal_request, notify_meals
 from MessManagement.membership_views import MANAGER_ROLES, get_managed_membership
 from MessManagement.models import MessMemberShip
@@ -68,7 +69,7 @@ class MyMealListView(APIView):
             },
             "days": [
                 {
-                    "date": meal.date.isoformat(),
+                    "date": api_day(meal.date),
                     "breakfast": float(meal.breakfast),
                     "lunch": float(meal.lunch),
                     "dinner": float(meal.dinner),
@@ -101,10 +102,10 @@ def _meal_request_json(campaign, membership, eligible, can_manage):
     can_respond = is_open and membership is not None and _is_active(membership)
     payload = {
         'id': campaign.id,
-        'date': campaign.date.isoformat(),
+        'date': api_day(campaign.date),
         'description': campaign.description,
-        'end_at': campaign.end_at.isoformat(),
-        'closed_at': campaign.closed_at.isoformat() if campaign.closed_at else None,
+        'end_at': campaign.end_at,
+        'closed_at': campaign.closed_at,
         'status': campaign.status,
         'is_open': is_open,
         'can_respond': can_respond,
@@ -243,7 +244,7 @@ def _admin_meal_json(meal):
         "id": meal.id,
         "member_id": meal.mess_member_id,
         "member_name": meal.mess_member.user.full_name,
-        "date": meal.date.isoformat(),
+        "date": api_day(meal.date),
         "breakfast": float(meal.breakfast),
         "lunch": float(meal.lunch),
         "dinner": float(meal.dinner),
