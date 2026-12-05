@@ -22,6 +22,13 @@ Dates and times
 
 The API writes every date and time in UTC ending in `Z` (`mm_backend/api_format.py`). A calendar date is that day's midnight, `2026-12-05T00:00:00Z`; clients read the day as written, without converting its zone.
 
+Browser (web) push
+
+1. In the Firebase console, Project settings → Cloud Messaging → Web Push certificates, generate a key pair. Paste the **public** key into `AppConstants._webPushPublicKey` in the app (a build can override it with `--dart-define=FIREBASE_VAPID_KEY=<key>`). Without it the web app has no push and doesn't load Firebase.
+2. Set `WEB_APP_URL` on the backend to the web app's `https://` address, so a tapped notification opens `/notifications?notification_id=<id>` there. Without it browser pushes carry no link.
+3. The app serves `web/firebase-messaging-sw.js` at its root, which shows pushes while no tab is in front. A tab in front shows an in-app message instead (nothing for silent kinds).
+4. Permission is only asked from the "Enable" button in notification settings. iPhone and iPad receive web push only for an app added to the Home Screen (iOS 16.4+). Browsers need https (localhost works for testing).
+
 Events that notify
 
 | Event (`type`) | Receivers | App route |
@@ -58,7 +65,7 @@ Setup:
 
 The mobile app registers its device token (`POST /api/v1/auth/push-device`) on login, profile changes, startup and resume, and retries after 5 seconds, backing off to a maximum of 60 seconds while the app is active. Retries stop on backgrounding, logout and disposal. The backend only saves the token for the signed-in user (a shared phone moves to whoever signed in last) and answers `{"topics": []}`, which older apps expect. Topics are not used. Logout removes the device and invalidates its FCM token. Tokens are redacted in request logs, and a token the provider reports as unregistered is removed when a push is sent.
 
-Delivery is best effort: provider failures are logged without failing the action; there is no background retry queue. Android foreground messages display system notifications through the local notifications plugin; iOS uses native foreground presentation. No in-app snackbar is shown. Foreground notifications also preserve notice-detail tap navigation when tapped after the app is closed. Tapping a push opens `/notifications?notification_id=<id>` in the app (older `notice_id` pushes still work), including background and terminated launches; startup checks and login are preserved. The app calls the open endpoint, switches season when needed (showing which mess and season it switched to), then goes to the returned `route`. It follows only routes it lists in `notification_destination.dart`. Web/desktop push is not enabled by this change.
+Delivery is best effort: provider failures are logged without failing the action; there is no background retry queue. Android foreground messages display system notifications through the local notifications plugin; iOS uses native foreground presentation. No in-app snackbar is shown. Foreground notifications also preserve notice-detail tap navigation when tapped after the app is closed. Tapping a push opens `/notifications?notification_id=<id>` in the app (older `notice_id` pushes still work), including background and terminated launches; startup checks and login are preserved. The app calls the open endpoint, switches season when needed (showing which mess and season it switched to), then goes to the returned `route`. It follows only routes it lists in `notification_destination.dart`. Desktop app push is not supported; browser push is described below.
 
 The service account used by the key needs permission to send messages (`cloudmessaging.messages.create`, for example through the Firebase Cloud Messaging API Admin role) on the Firebase project in Google Cloud IAM. Role reference: https://docs.cloud.google.com/iam/docs/roles-permissions/firebasecloudmessaging
 

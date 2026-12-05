@@ -103,14 +103,33 @@ def is_silent(type):
 
 
 def delivery_options(messaging, item):
-    """The platform settings of [item]'s push; none for an ordinary one."""
-    if not is_silent(item.type):
-        return {}
-    return {
-        'android': messaging.AndroidConfig(priority='normal', notification=messaging.AndroidNotification(channel_id=SILENT_CHANNEL)),
+    """The platform settings of [item]'s push. A device only reads its own platform's."""
+    options = {}
+    silent = is_silent(item.type)
+    if silent:
+        options['android'] = messaging.AndroidConfig(priority='normal', notification=messaging.AndroidNotification(channel_id=SILENT_CHANNEL))
         # iOS plays no sound unless one is named; `passive` also keeps the screen dark.
-        'apns': messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(custom_data={'interruption-level': 'passive'}))),
-    }
+        options['apns'] = messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(custom_data={'interruption-level': 'passive'})))
+    web = web_push_options(messaging, item, silent)
+    if web:
+        options['webpush'] = web
+    return options
+
+
+def web_push_options(messaging, item, silent):
+    """Browser settings: the app's icon and the address a tap opens, once
+    `WEB_APP_URL` says where the web app is, and no sound for silent kinds."""
+    # Firebase only accepts https links.
+    base = settings.WEB_APP_URL if settings.WEB_APP_URL.startswith('https://') else ''
+    notification, options = {}, None
+    if base:
+        notification['icon'] = f'{base}/icons/Icon-192.png'
+        options = messaging.WebpushFCMOptions(link=f'{base}/notifications?notification_id={item.id}')
+    if silent:
+        notification['silent'] = True
+    if not notification:
+        return None
+    return messaging.WebpushConfig(notification=messaging.WebpushNotification(**notification), fcm_options=options)
 
 
 def notification_push_data(item):
