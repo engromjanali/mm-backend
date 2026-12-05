@@ -29,7 +29,7 @@ from MealManagement.models import Meals
 from MealManagement.utils import DATE_OUTPUT_FORMAT, parse_date_value
 from .membership_views import get_managed_membership, membership_state
 from .models import MessSeason
-from .utils import get_current_access, get_real_membership, move_current_off, set_current_context, start_season
+from .utils import get_current_access, get_real_membership, mess_today, move_current_off, set_current_context, start_season
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +175,13 @@ class AdminSeasonDetailView(APIView):
         end_date = parse_date_value(data.get('end_date'), 'end_date') if 'end_date' in data else season.end_date
         _check_dates(season, start_date, end_date)
 
+        # Setting a past or present end date ends it, the same as the end action.
+        ends_now = season.end_date is None and end_date is not None and end_date <= mess_today()
         season.name, season.start_date, season.end_date = name, start_date, end_date
-        season.save(update_fields=['name', 'start_date', 'end_date', 'updated_at'])
+        with transaction.atomic():
+            season.save(update_fields=['name', 'start_date', 'end_date', 'updated_at'])
+            if ends_now:
+                notify_season('ended', season, request.user)
         return Response({"message": f"{name} updated.", "season": season_json(season, manager.season_id)})
 
     def delete(self, request, pk):
@@ -207,7 +212,7 @@ class AdminSeasonEndView(APIView):
     def post(self, request, pk):
         manager = get_managed_membership(request.user)
         season = _mess_season(manager, pk)
-        today = timezone.localdate()
+        today = mess_today()
         if season.end_date is not None:
             raise ValidationError({"detail": f"{season.name} already ended on {_fmt(season.end_date)}."})
         if season.start_date > today:

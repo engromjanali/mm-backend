@@ -1,10 +1,13 @@
 from datetime import timedelta
+from unittest.mock import MagicMock, patch
 
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from AuthManagement.models import Notification, User
+from AuthManagement.models import Notification, PushDevice, User
 from MealManagement.models import MealRequestCampaign
 from MessManagement.models import Mess, MessMemberShip, MessMemberShipRequest, MessSeason
 from MessManagement.utils import mess_today
@@ -209,3 +212,49 @@ class ManagementEventNotificationTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.received(self.rahim), ['season.created'])
         self.assertEqual(self.received(self.manager), ['season.created'])
+
+
+class ReviewFixTests(APITestCase):
+    setUp = EventNotificationTests.setUp
+    user = EventNotificationTests.user
+    join = EventNotificationTests.join
+    post = EventNotificationTests.post
+    received = EventNotificationTests.received
+
+    def test_a_days_meals_are_pushed_in_one_batch(self):
+        members = [self.rahim_membership, self.karim_membership]
+        for number in range(8):
+            members.append(self.join(self.user(f'extra{number}')))
+        self.client.force_authenticate(self.manager)
+        for membership in members:
+            PushDevice.objects.create(user=membership.user, token=f'token-{membership.id}')
+        messaging = MagicMock()
+        messaging.send_each.side_effect = lambda messages: MagicMock(responses=[MagicMock(success=True) for _ in messages])
+        with patch('AuthManagement.push.firebase_messaging', return_value=messaging):
+            with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True) as callbacks:
+                self.post('/api/v1/admin/meals/bulk', {'date': self.today.isoformat(), 'meals': [self.row(m) for m in members]})
+        self.assertEqual((len(callbacks), messaging.send_each.call_count, len(messaging.send_each.call_args.args[0])), (1, 1, 10))
+        # Saved and read back together, however many members there are.
+        saved = [q for q in queries.captured_queries if q['sql'].lower().startswith('insert into "authmanagement_notification"')]
+        self.assertEqual(len(saved), 1)
+
+    row = EventNotificationTests.row
+
+    def test_ending_a_season_by_its_date_notifies_once(self):
+        url = f'/api/v1/admin/seasons/{self.season.id}'
+        later = (mess_today() + timedelta(days=10)).isoformat()
+        self.assertEqual(self.client.patch(url, {'end_date': later}, format='json').status_code, 200)
+        self.assertEqual(self.received(self.rahim), [], 'a future end has not happened yet')
+        self.client.patch(url, {'end_date': None}, format='json')
+        self.assertEqual(self.client.patch(url, {'end_date': mess_today().isoformat()}, format='json').status_code, 200)
+        self.client.patch(url, {'name': 'Renamed'}, format='json')
+        self.assertEqual(self.received(self.rahim), ['season.ended'])
+
+    def test_the_cost_day_follows_the_mess_time_zone(self):
+        cost = {'member_id': self.rahim_membership.id, 'items': [{'product': 'Rice', 'price': '5'}]}
+        with patch('AuthManagement.notifications.mess_today', return_value=self.today):
+            self.post('/api/v1/admin/costs', cost)
+        with patch('AuthManagement.notifications.mess_today', return_value=self.today + timedelta(days=1)):
+            self.post('/api/v1/admin/costs', cost)
+        self.assertEqual(self.received(self.karim), ['cost.added', 'cost.added'])
+

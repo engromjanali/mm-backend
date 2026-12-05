@@ -11,6 +11,10 @@ def backfill(apps, schema_editor):
         item.dedupe_key = f'notice:{item.entity_id}'
         item.mess_id = item.season.mess_id if item.season_id else None
         item.save(update_fields=['dedupe_key', 'mess'])
+    # Updating `mess` queues PostgreSQL's deferred foreign key checks, and a table
+    # with checks pending can't be altered ("pending trigger events"). Run them now.
+    if schema_editor.connection.vendor == 'postgresql':
+        schema_editor.execute('SET CONSTRAINTS ALL IMMEDIATE')
 
 
 class Migration(migrations.Migration):

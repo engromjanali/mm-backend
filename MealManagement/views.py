@@ -9,7 +9,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from AuthManagement.notifications import notify_meal, notify_meal_request
+from AuthManagement.notifications import notify_meal_request, notify_meals
 from MessManagement.membership_views import MANAGER_ROLES, get_managed_membership
 from MessManagement.models import MessMemberShip
 from MessManagement.utils import get_current_access
@@ -313,10 +313,10 @@ def _admin_meal_request(manager, pk):
     return campaign
 
 
-def _notify_meal(request, change, meal):
-    notify_meal(change, season=meal.mess_season, member=meal.mess_member, meal_id=meal.id,
-                date=Meals._meta.get_field('date').to_python(meal.date),
-                counts={slot: getattr(meal, slot) for slot in MEAL_SLOTS}, actor=request.user)
+def _meal_change(change, meal):
+    """What `notify_meals` needs, read now: a deleted meal loses its id."""
+    return (change, meal.mess_member, meal.id, Meals._meta.get_field('date').to_python(meal.date),
+            {slot: getattr(meal, slot) for slot in MEAL_SLOTS})
 
 
 class AdminMealRequestsView(APIView):
@@ -446,6 +446,7 @@ class AdminMealRequestsApplyView(APIView):
 
         with transaction.atomic():
             MealRequestCampaign.objects.filter(pk__in=request_ids, mess_season=season).update(closed_at=timezone.now())
+            changes = []
             for member, counts in rows:
                 before = Meals.objects.filter(mess_season=season, mess_member=member, date=date_value).values(*MEAL_SLOTS).first()
                 meal, created = Meals.objects.update_or_create(
@@ -455,7 +456,8 @@ class AdminMealRequestsApplyView(APIView):
                     defaults=counts,
                 )
                 if created or any(before[slot] != counts[slot] for slot in MEAL_SLOTS):
-                    _notify_meal(request, 'added' if created else 'updated', meal)
+                    changes.append(_meal_change('added' if created else 'updated', meal))
+            notify_meals(season, changes, request.user)
 
         count = len(rows)
         return Response(_admin_meal_payload(
@@ -504,7 +506,7 @@ class AdminMealView(APIView):
         with transaction.atomic():
             meal.save()
             if changed:
-                _notify_meal(request, 'updated', meal)
+                notify_meals(manager.season, [_meal_change('updated', meal)], request.user)
         return Response(_admin_meal_payload(
             manager.season,
             request,
@@ -521,7 +523,7 @@ class AdminMealView(APIView):
         member = _admin_member(manager.season, data['member_id'])
         meal = _admin_meal(manager.season, member, data['date'])
         with transaction.atomic():
-            _notify_meal(request, 'deleted', meal)
+            notify_meals(manager.season, [_meal_change('deleted', meal)], request.user)
             meal.delete()
         return Response(_admin_meal_payload(
             manager.season,
@@ -578,11 +580,13 @@ class AdminMealBulkView(APIView):
             raise already_added
         try:
             with transaction.atomic():
+                changes = []
                 for member, counts in rows:
                     # save() (not bulk_create) so total_meals is derived per row.
                     meal = Meals(mess_season=season, mess_member=member, date=date_value, **counts)
                     meal.save()
-                    _notify_meal(request, 'added', meal)
+                    changes.append(_meal_change('added', meal))
+                notify_meals(season, changes, request.user)
         except IntegrityError:
             # Another request added this day between the check and the insert.
             raise already_added

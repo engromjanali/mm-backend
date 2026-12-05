@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 from AuthManagement.models import Notification, User
 from AuthManagement.push import PUSH_CATEGORIES, notice_notification_content, send_notifications_push
 from MessManagement.models import MessMemberShip, Notices
-from MessManagement.utils import _season_access, get_current_access
+from MessManagement.utils import _season_access, get_current_access, mess_today
 
 NOTICE_CREATED = 'notice.created'
 # How long notifications are kept: read ones for less than unread ones.
@@ -102,16 +102,38 @@ def _money(amount):
     return f'{amount:,.2f}'
 
 
-def notify_meal(change, *, season, member, meal_id, date, counts, actor):
-    """Tells one member that a manager changed their meals of a day."""
+def _meal_text(change, date, counts):
     params = {'date': date.isoformat()}
     if change == 'deleted':
         body = f'Your meals for {_date_label(date)} were deleted.'
     else:
         params.update({slot: f'{float(value):g}' for slot, value in counts.items()})
         body = f'{_date_label(date)}: ' + ', '.join(f'{slot} {params[slot]}' for slot in counts)
-    return notify(type=f'meal.{change}', entity_type='meal', entity_id=meal_id, season=season, recipients={member.user_id},
-                  actor=actor, params=params, title=f'Meal {change}', body=body)
+    return params, body
+
+
+def notify_meals(season, changes, actor):
+    """Tells each member that a manager changed their meals.
+
+    `changes` are (change, member, meal_id, date, counts). However many there
+    are, they are saved together and pushed in one batch.
+    """
+    allowed = season_recipients(season) - {actor.id}
+    rows = []
+    for change, member, meal_id, date, counts in changes:
+        if member.user_id not in allowed:
+            continue
+        params, body = _meal_text(change, date, counts)
+        rows.append(Notification(user_id=member.user_id, season=season, mess_id=season.mess_id, actor=actor, type=f'meal.{change}',
+                                 entity_type='meal', entity_id=meal_id, params=params, dedupe_key=uuid.uuid4().hex,
+                                 title=f'Meal {change}', description=body))
+    if not rows:
+        return []
+    Notification.objects.bulk_create(rows, batch_size=500)
+    created = list(Notification.objects.filter(dedupe_key__in=[row.dedupe_key for row in rows]))
+    ids = [item.id for item in created]
+    transaction.on_commit(lambda: send_notifications_push(ids))
+    return created
 
 
 def notify_deposit(change, *, season, member, deposit_id, amount, date, actor):
@@ -129,7 +151,8 @@ def notify_fund_added(fund, season, actor):
 
 def notify_cost_added(cost, actor):
     """At most one a day for each member, however many entries are recorded."""
-    today = timezone.localdate()
+    # The mess's day, not the server's: UTC would start a new one at 6 AM in Bangladesh.
+    today = mess_today()
     return notify(type='cost.added', entity_type='cost', entity_id=cost.id, season=cost.season, actor=actor,
                   params={'date': cost.date.isoformat()}, dedupe_key=f'cost.added:{cost.season_id}:{today.isoformat()}',
                   title='Shopping cost added', body=f'New shopping costs for {_date_label(cost.date)}.')

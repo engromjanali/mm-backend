@@ -6,15 +6,11 @@ import logging
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from django.db import transaction
-from django.db.models import F, Q
 from rest_framework import serializers
-from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from AuthManagement.models import Notification, PushDevice
-from MessManagement.models import MessMemberShip, MessSeason
 
 logger = logging.getLogger(__name__)
 
@@ -44,95 +40,31 @@ def firebase_messaging():
     return messaging
 
 
-def season_topic(season_id):
-    return f'topic_seasonId_{season_id}'
-
-
-def mess_topic(mess_id):
-    return f'topic_messId_{mess_id}'
-
-
-def eligible_topic_sets(user_ids):
-    memberships = MessMemberShip.objects.filter(
-        user_id__in=user_ids, user__is_active=True, status='active', left_at__isnull=True,
-        season__is_disabled=False, season_id=F('user__current_season_id'),
-    ).values_list('user_id', 'season_id', 'mess_id')
-    return {user_id: {season_topic(season_id), mess_topic(mess_id)} for user_id, season_id, mess_id in memberships}
-
-
-def eligible_topics(user_id):
-    return eligible_topic_sets([user_id]).get(user_id, set())
-
-
-class PushSubscriptionUnavailable(APIException):
-    status_code = 503
-    default_detail = 'Push subscription is temporarily unavailable.'
-    default_code = 'push_subscription_unavailable'
-
-
-def check_topic_result(device, result, operation):
-    if not result.failure_count:
-        return True
-    reasons = {error.reason for error in result.errors}
-    if reasons and reasons.issubset({'UNREGISTERED', 'registration-token-not-registered', 'invalid-registration-token'}):
-        device.delete()
-        return False
-    # Never expose arbitrary provider messages: they may contain device IDs.
-    known = {'PERMISSION_DENIED', 'UNAUTHENTICATED', 'INVALID_ARGUMENT', 'NOT_FOUND', 'RESOURCE_EXHAUSTED', 'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'}
-    reason = next(iter(sorted(reasons & known)), 'UNKNOWN_ERROR')
-    logger.warning('Push topic %s failed: %s', operation, reason)
-    raise PushSubscriptionUnavailable(f'Push subscription unavailable ({reason}).')
-
-
-def update_topics(device, topics):
-    old = set(device.topics)
-    if old == topics:
-        return True
-    messaging = firebase_messaging()
-    for topic in old - topics:
-        result = messaging.unsubscribe_from_topic([device.token], topic)
-        if not check_topic_result(device, result, 'unsubscribe'):
-            return False
-    for topic in topics - old:
-        result = messaging.subscribe_to_topic([device.token], topic)
-        if not check_topic_result(device, result, 'subscribe'):
-            return False
-    device.topics = sorted(topics)
-    device.save(update_fields=['topics', 'updated_at'])
-    return True
-
-
 class PushDeviceSerializer(serializers.Serializer):
     token = serializers.CharField(max_length=512, trim_whitespace=True)
 
 
 class PushDeviceView(APIView):
+    """
+    POST /api/v1/auth/push-device    {token}  saves this device for the caller
+    DELETE /api/v1/auth/push-device  {token}  forgets it
+
+    Notifications go straight to the saved tokens, so nothing is registered
+    with the provider here; a token it rejects is removed when a push is sent.
+    """
+
     def post(self, request):
         serializer = PushDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            device, _ = PushDevice.objects.select_for_update().get_or_create(
-                token=serializer.validated_data['token'], defaults={'user': request.user},
-            )
-            # A shared device must lose the previous account's subscriptions first.
-            if device.user_id != request.user.id:
-                if not update_topics(device, set()):
-                    return Response({'detail': 'Device registration expired.'}, status=400)
-                device.user = request.user
-                device.save(update_fields=['user'])
-            if not update_topics(device, eligible_topics(request.user.id)):
-                return Response({'detail': 'Device registration expired.'}, status=400)
-        return Response({'topics': device.topics})
+        # A shared phone belongs to whoever signed in on it last.
+        PushDevice.objects.update_or_create(token=serializer.validated_data['token'], defaults={'user': request.user})
+        # Apps released before direct delivery expect the list of topics.
+        return Response({'topics': []})
 
     def delete(self, request):
         serializer = PushDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            device = PushDevice.objects.select_for_update().filter(
-                user=request.user, token=serializer.validated_data['token'],
-            ).first()
-            if device and update_topics(device, set()):
-                device.delete()
+        PushDevice.objects.filter(user=request.user, token=serializer.validated_data['token']).delete()
         return Response(status=204)
 
 
