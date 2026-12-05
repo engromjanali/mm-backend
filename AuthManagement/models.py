@@ -53,6 +53,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     # (no email / phone, unusable password); its meals, deposits and costs
     # move to a real account later — see transfer-records.
     is_temporary = models.BooleanField(default=False)
+    # Notification categories this user turned push off for; see
+    # `AuthManagement.push.PUSH_CATEGORIES`.
+    muted_notifications = models.JSONField(default=list, blank=True)
     date_joined = models.DateTimeField(default=timezone.now)
     # The real membership in the selected season. It is null when mess-level
     # leadership grants access to a season the user never joined.
@@ -153,14 +156,22 @@ class SmsGateway(models.Model):
 class PushDevice(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='push_devices')
     token = models.CharField(max_length=512, unique=True)
-    topics = models.JSONField(default=list)
     updated_at = models.DateTimeField(auto_now=True)
 
 
 class Notification(models.Model):
+    """One in-app notification for one user. `type` says what happened, and
+    `entity_type` + `entity_id` say what it is about (the app builds the
+    destination from them). `title`/`description` are the push text snapshot."""
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     season = models.ForeignKey('MessManagement.MessSeason', on_delete=models.SET_NULL, null=True)
-    notice_id = models.PositiveBigIntegerField()
+    mess = models.ForeignKey('MessManagement.Mess', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    type = models.CharField(max_length=40)
+    entity_type = models.CharField(max_length=30)
+    entity_id = models.PositiveBigIntegerField(null=True, blank=True)
+    params = models.JSONField(default=dict, blank=True)
+    dedupe_key = models.CharField(max_length=120)
     title = models.CharField(max_length=200)
     description = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
@@ -169,4 +180,4 @@ class Notification(models.Model):
     class Meta:
         ordering = ['-id']
         indexes = [models.Index(fields=['user', '-id'], name='notification_user_id_idx')]
-        constraints = [models.UniqueConstraint(fields=['user', 'notice_id'], name='notification_user_notice_unique')]
+        constraints = [models.UniqueConstraint(fields=['user', 'dedupe_key'], name='notification_user_dedupe_unique')]

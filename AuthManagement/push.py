@@ -6,15 +6,11 @@ import logging
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from django.db import transaction
-from django.db.models import F, Q
 from rest_framework import serializers
-from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from AuthManagement.models import PushDevice
-from MessManagement.models import MessMemberShip, MessSeason
+from AuthManagement.models import Notification, PushDevice
 
 logger = logging.getLogger(__name__)
 
@@ -44,95 +40,31 @@ def firebase_messaging():
     return messaging
 
 
-def season_topic(season_id):
-    return f'topic_seasonId_{season_id}'
-
-
-def mess_topic(mess_id):
-    return f'topic_messId_{mess_id}'
-
-
-def eligible_topic_sets(user_ids):
-    memberships = MessMemberShip.objects.filter(
-        user_id__in=user_ids, user__is_active=True, status='active', left_at__isnull=True,
-        season__is_disabled=False, season_id=F('user__current_season_id'),
-    ).values_list('user_id', 'season_id', 'mess_id')
-    return {user_id: {season_topic(season_id), mess_topic(mess_id)} for user_id, season_id, mess_id in memberships}
-
-
-def eligible_topics(user_id):
-    return eligible_topic_sets([user_id]).get(user_id, set())
-
-
-class PushSubscriptionUnavailable(APIException):
-    status_code = 503
-    default_detail = 'Push subscription is temporarily unavailable.'
-    default_code = 'push_subscription_unavailable'
-
-
-def check_topic_result(device, result, operation):
-    if not result.failure_count:
-        return True
-    reasons = {error.reason for error in result.errors}
-    if reasons and reasons.issubset({'UNREGISTERED', 'registration-token-not-registered', 'invalid-registration-token'}):
-        device.delete()
-        return False
-    # Never expose arbitrary provider messages: they may contain device IDs.
-    known = {'PERMISSION_DENIED', 'UNAUTHENTICATED', 'INVALID_ARGUMENT', 'NOT_FOUND', 'RESOURCE_EXHAUSTED', 'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'}
-    reason = next(iter(sorted(reasons & known)), 'UNKNOWN_ERROR')
-    logger.warning('Push topic %s failed: %s', operation, reason)
-    raise PushSubscriptionUnavailable(f'Push subscription unavailable ({reason}).')
-
-
-def update_topics(device, topics):
-    old = set(device.topics)
-    if old == topics:
-        return True
-    messaging = firebase_messaging()
-    for topic in old - topics:
-        result = messaging.unsubscribe_from_topic([device.token], topic)
-        if not check_topic_result(device, result, 'unsubscribe'):
-            return False
-    for topic in topics - old:
-        result = messaging.subscribe_to_topic([device.token], topic)
-        if not check_topic_result(device, result, 'subscribe'):
-            return False
-    device.topics = sorted(topics)
-    device.save(update_fields=['topics', 'updated_at'])
-    return True
-
-
 class PushDeviceSerializer(serializers.Serializer):
     token = serializers.CharField(max_length=512, trim_whitespace=True)
 
 
 class PushDeviceView(APIView):
+    """
+    POST /api/v1/auth/push-device    {token}  saves this device for the caller
+    DELETE /api/v1/auth/push-device  {token}  forgets it
+
+    Notifications go straight to the saved tokens, so nothing is registered
+    with the provider here; a token it rejects is removed when a push is sent.
+    """
+
     def post(self, request):
         serializer = PushDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            device, _ = PushDevice.objects.select_for_update().get_or_create(
-                token=serializer.validated_data['token'], defaults={'user': request.user},
-            )
-            # A shared device must lose the previous account's subscriptions first.
-            if device.user_id != request.user.id:
-                if not update_topics(device, set()):
-                    return Response({'detail': 'Device registration expired.'}, status=400)
-                device.user = request.user
-                device.save(update_fields=['user'])
-            if not update_topics(device, eligible_topics(request.user.id)):
-                return Response({'detail': 'Device registration expired.'}, status=400)
-        return Response({'topics': device.topics})
+        # A shared phone belongs to whoever signed in on it last.
+        PushDevice.objects.update_or_create(token=serializer.validated_data['token'], defaults={'user': request.user})
+        # Apps released before direct delivery expect the list of topics.
+        return Response({'topics': []})
 
     def delete(self, request):
         serializer = PushDeviceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        with transaction.atomic():
-            device = PushDevice.objects.select_for_update().filter(
-                user=request.user, token=serializer.validated_data['token'],
-            ).first()
-            if device and update_topics(device, set()):
-                device.delete()
+        PushDevice.objects.filter(user=request.user, token=serializer.validated_data['token']).delete()
         return Response(status=204)
 
 
@@ -141,30 +73,106 @@ def notice_notification_content(notice_title):
     return {'title': 'New Notice', 'body': body}
 
 
-def send_notice_notification(notice_id, season_id, notice_title):
-    # Never roll back a published notice because the push provider is unavailable.
+NOTIFICATION_BATCH = 500
+# Pushed without sound, vibration or a pop-up: they only appear in the tray.
+# By the first part of the type, as below.
+SILENT_TYPES = ('cost',)
+# The Android channel the app creates for them.
+SILENT_CHANNEL = 'quiet'
+# Kinds of notification a user can turn push off for: category -> the first part
+# of its types. News about the user's own membership and role isn't listed, so
+# it is always pushed.
+PUSH_CATEGORIES = {
+    'notice': ('notice',),
+    'meal': ('meal', 'meal_request'),
+    'money': ('deposit', 'fund', 'cost'),
+    'poll': ('poll',),
+    'season': ('season',),
+}
+DEAD_TOKEN_ERRORS = {'UnregisteredError', 'SenderIdMismatchError'}
+
+
+def push_category(type):
+    """The category [type] can be muted under, or None when it can't be."""
+    prefix = type.split('.', 1)[0]
+    return next((category for category, prefixes in PUSH_CATEGORIES.items() if prefix in prefixes), None)
+
+
+def is_silent(type):
+    return type.split('.', 1)[0] in SILENT_TYPES
+
+
+def delivery_options(messaging, item):
+    """The platform settings of [item]'s push. A device only reads its own platform's."""
+    options = {}
+    silent = is_silent(item.type)
+    if silent:
+        options['android'] = messaging.AndroidConfig(priority='normal', notification=messaging.AndroidNotification(channel_id=SILENT_CHANNEL))
+        # iOS plays no sound unless one is named; `passive` also keeps the screen dark.
+        options['apns'] = messaging.APNSConfig(payload=messaging.APNSPayload(aps=messaging.Aps(custom_data={'interruption-level': 'passive'})))
+    web = web_push_options(messaging, item, silent)
+    if web:
+        options['webpush'] = web
+    return options
+
+
+def web_push_options(messaging, item, silent):
+    """Browser settings: the app's icon and the address a tap opens, once
+    `WEB_APP_URL` says where the web app is, and no sound for silent kinds."""
+    # Firebase only accepts https links.
+    base = settings.WEB_APP_URL if settings.WEB_APP_URL.startswith('https://') else ''
+    notification, options = {}, None
+    if base:
+        notification['icon'] = f'{base}/icons/Icon-192.png'
+        options = messaging.WebpushFCMOptions(link=f'{base}/notifications?notification_id={item.id}')
+    if silent:
+        notification['silent'] = True
+    if not notification:
+        return None
+    return messaging.WebpushConfig(notification=messaging.WebpushNotification(**notification), fcm_options=options)
+
+
+def notification_push_data(item):
+    """What the app gets with a push: enough to open the notification, nothing private."""
+    data = {'notification_id': str(item.id), 'notification_type': item.type, 'season_id': str(item.season_id or '')}
+    if is_silent(item.type):
+        # Tells the app to show it quietly while it is open.
+        data['silent'] = 'true'
+    if item.entity_type == 'notice':
+        # What apps released before the notification inbox rewrite read.
+        data.update(type='notice', notice_id=str(item.entity_id))
+    return data
+
+
+def send_notifications_push(notification_ids):
+    """Sends each saved notification straight to its user's devices.
+
+    Not through topics: a topic can be joined by any client, and a notification
+    can carry one member's amounts. Never raises, so the action that caused the
+    notification is not undone when the push provider is down.
+    """
     try:
-        season = MessSeason.objects.filter(pk=season_id, is_disabled=False).first()
-        if not season:
-            return
-        topic = season_topic(season_id)
-        eligible_users = set(MessMemberShip.objects.filter(
-            season=season, status='active', left_at__isnull=True, user__is_active=True, user__current_season_id=season.id,
-        ).values_list('user_id', flat=True))
-        # Reconcile even when a member's app is closed. Fail closed: if removal
-        # fails, do not send a notice to a topic containing a former member.
-        with transaction.atomic():
-            devices = list(PushDevice.objects.select_for_update().filter(
-                Q(user_id__in=eligible_users) | Q(topics__icontains=f'"{topic}"'),
-            ).order_by('pk'))
-            current_topics = eligible_topic_sets({device.user_id for device in devices})
-            for device in devices:
-                update_topics(device, current_topics.get(device.user_id, set()))
-            messaging = firebase_messaging()
-            messaging.send(messaging.Message(
-                topic=topic,
-                notification=messaging.Notification(**notice_notification_content(notice_title)),
-                data={'type': 'notice', 'notice_id': str(notice_id), 'season_id': str(season_id)},
-            ))
+        items = list(Notification.objects.filter(pk__in=notification_ids).select_related('user'))
+        # A muted kind stays in the inbox; only its push is left out.
+        items = [item for item in items if push_category(item.type) not in item.user.muted_notifications]
+        tokens_by_user = {}
+        for user_id, token in PushDevice.objects.filter(user_id__in={item.user_id for item in items}).order_by('pk').values_list('user_id', 'token'):
+            tokens_by_user.setdefault(user_id, []).append(token)
+        messaging = None
+        pending = []
+        for item in items:
+            for token in tokens_by_user.get(item.user_id, []):
+                pending.append((token, item))
+        for start in range(0, len(pending), NOTIFICATION_BATCH):
+            batch = pending[start:start + NOTIFICATION_BATCH]
+            messaging = messaging or firebase_messaging()
+            messages = [
+                messaging.Message(token=token, notification=messaging.Notification(title=item.title, body=item.description), data=notification_push_data(item), **delivery_options(messaging, item))
+                for token, item in batch
+            ]
+            response = messaging.send_each(messages)
+            for (token, _), result in zip(batch, response.responses):
+                if not result.success and type(result.exception).__name__ in DEAD_TOKEN_ERRORS:
+                    PushDevice.objects.filter(token=token).delete()
     except Exception:
-        logger.warning('Notice %s push delivery failed', notice_id)
+        logger.warning('Notification push delivery failed for %s notifications', len(notification_ids))

@@ -16,6 +16,8 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
+from AuthManagement.notifications import notify_cost
 from MealManagement.utils import DATE_INPUT_FORMATS, apply_date_filters, validate_date_in_season
 from MessManagement.membership_views import get_managed_membership
 from MessManagement.models import MessMemberShip
@@ -31,7 +33,7 @@ def cost_json(cost):
         "member_id": cost.performed_by_id,
         "member_name": cost.performed_by.user.full_name,
         "member_photo": cost.performed_by.user.photo.url if cost.performed_by.user.photo else None,
-        "date": cost.date.isoformat(),
+        "date": api_day(cost.date),
         "time": cost.time.strftime('%H:%M') if cost.time else None,
         "total": float(cost.amount),
         "note": cost.description or "",
@@ -40,6 +42,12 @@ def cost_json(cost):
         "created_at": cost.created_at,
         "updated_at": cost.updated_at,
     }
+
+
+def _entry(cost):
+    """What an entry says, to tell a real change from saving it as it was."""
+    return (cost.performed_by_id, cost.date, cost.time, cost.description or '',
+            [(item.name, item.price) for item in cost.breakdowns.all()])
 
 
 def season_costs(season):
@@ -167,6 +175,8 @@ class AdminCostCreateView(APIView):
             cost.save()
             replace_items(cost, data['items'])
             cost.save(update_fields=['amount'])
+            cost.refresh_from_db()
+            notify_cost('added', cost, request.user)
         return Response(cost_json(season_costs(manager.season).get(id=cost.id)), status=status.HTTP_201_CREATED)
 
 
@@ -187,6 +197,7 @@ class AdminCostDetailView(APIView):
 
     def patch(self, request, pk):
         manager, cost = self._get(request, pk)
+        before = _entry(cost)
         serializer = CostWriteSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -205,9 +216,15 @@ class AdminCostDetailView(APIView):
             if 'items' in data:
                 replace_items(cost, data['items'])
             cost.save()
-        return Response(cost_json(season_costs(manager.season).get(id=cost.id)))
+            saved = season_costs(manager.season).get(id=cost.id)
+            if _entry(saved) != before:
+                notify_cost('updated', saved, request.user)
+        return Response(cost_json(saved))
 
     def delete(self, request, pk):
         _, cost = self._get(request, pk)
-        cost.delete()
+        with transaction.atomic():
+            # Before deleting: the entry loses its id.
+            notify_cost('deleted', cost, request.user)
+            cost.delete()
         return Response({"message": "Cost entry deleted."})

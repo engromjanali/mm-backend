@@ -10,7 +10,7 @@ from .models import Meals
 
 # `10-10-2020` (day-month-year) is the format the meal APIs are documented with.
 # The ISO form is accepted too so browser date inputs work without conversion.
-DATE_INPUT_FORMATS = ['%d-%m-%Y', '%Y-%m-%d', '%d/%m/%Y', '%Y/%m/%d']
+DATE_INPUT_FORMATS = ['%d-%m-%Y', '%Y-%m-%d', '%d/%m/%Y', '%Y/%m/%d', '%Y-%m-%dT00:00:00Z']
 DATE_OUTPUT_FORMAT = '%d-%m-%Y'
 
 # Meal counts per slot: 0–3 in half-meal steps, matching the app's stepper.
@@ -106,29 +106,6 @@ def season_meal_rate(season):
     total_cost = Cost.objects.filter(season=season).aggregate(total=Sum('amount'))['total'] or Decimal('0')
     meal_rate = (total_cost / total_meals).quantize(Decimal('0.0001')) if total_meals else Decimal('0')
     return meal_rate, total_meals, total_cost
-
-
-def get_pagination_params(request, default_limit=20):
-    """
-    Reads `limit` / `offset` query params using the same 1-based `offset`
-    (page number) convention as the rest of the project.
-    """
-    try:
-        limit = int(request.query_params.get('limit', default_limit))
-        if limit < 1:
-            limit = default_limit
-    except (TypeError, ValueError):
-        limit = default_limit
-
-    try:
-        offset = int(request.query_params.get('offset', 1))
-        if offset < 1:
-            offset = 1
-    except (TypeError, ValueError):
-        offset = 1
-
-    start = (offset - 1) * limit
-    return limit, offset, start, start + limit
 
 
 def apply_date_filters(queryset, request):

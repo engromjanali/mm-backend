@@ -106,13 +106,6 @@ Some user routes, such as mess discovery, are public.
 | `/api/v1/cron/expire-invites-and-requests` | GET |
 | `/api/v1/cron/create-scheduled-seasons` | GET |
 
-## Compatibility routes
-
-Legacy `/api/v1/mess/`, `/api/v1/notice/`, and `/api/v1/meal/` routes remain mounted.
-Their older header/payload conventions differ from the APIs above. Empty legacy
-cost/deposit/fund URL modules do not make the previously proposed endpoints
-implemented; use the current user/admin routes.
-
 ## Follow-up work
 
 - Server-side JWT/session revocation on logout, when session invalidation is required.

@@ -16,6 +16,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from CostManagement.models import Cost
 from DepositManagement.models import Deposit
 from FundManagement.models import Fund
@@ -34,7 +35,7 @@ def _mess_json(mess):
 
 
 def _season_json(season):
-    return {"id": season.id, "name": season.name, "start_date": season.start_date.isoformat(), "end_date": season.end_date.isoformat() if season.end_date else None, "status": season.status}
+    return {"id": season.id, "name": season.name, "start_date": api_day(season.start_date), "end_date": api_day(season.end_date), "status": season.status}
 
 
 def _member_json(membership):

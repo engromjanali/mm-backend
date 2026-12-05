@@ -6,8 +6,7 @@ These examples use the current APIs called by Mess Pilot. Set a Postman
 
 Use `Authorization: Bearer {{access_token}}` on authenticated requests and
 `Content-Type: application/json` for JSON bodies. Current `/api/v1/user/...` and
-`/api/v1/admin/...` routes resolve the caller's selected mess/season on the server;
-they do not require `Membership-ID` or `Session-ID` headers.
+`/api/v1/admin/...` routes resolve the caller's selected mess/season on the server.
 
 Use IDs returned by your own requests. Sample IDs and dates below are illustrative;
 meal dates must be within a writable season and must not be in the future.
@@ -212,11 +211,3 @@ Server checks season dates, membership, writable status, and nonzero meal totals
 Deposits and costs are season-scoped; funds belong to the mess and carry across
 seasons. The current route inventory, including seasons, opinions, account
 deletion, and public app content, is in [roadmap.md](roadmap.md).
-
-## Legacy routes
-
-The backend still mounts `/api/v1/mess/`, `/api/v1/notice/`, and `/api/v1/meal/`
-compatibility routes. Their payload/header contracts differ from the current
-user/admin APIs. Consult `MessManagement/notice_urls.py`, `MessManagement/views.py`,
-and `MealManagement/urls.py` when maintaining older clients. New app flows should
-use the current routes above; there is no `/api/v1/mess/join/list` route.

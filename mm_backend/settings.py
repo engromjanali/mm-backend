@@ -249,6 +249,9 @@ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
 # Scheduled jobs: Vercel Cron calls /api/v1/cron/... with
 # "Authorization: Bearer <CRON_SECRET>". Empty = the cron endpoints refuse every call.
 CRON_SECRET = os.getenv('CRON_SECRET', '')
+# Where the web app is served, e.g. https://example.com. A tapped browser
+# notification opens it; empty = browser pushes carry no link.
+WEB_APP_URL = os.getenv('WEB_APP_URL', '').strip().rstrip('/')
 # The messes' local time zone: scheduled jobs use its date ("today"), not UTC's.
 MESS_TIME_ZONE = os.getenv('MESS_TIME_ZONE', 'Asia/Dhaka')
 
@@ -261,6 +264,12 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Dates and times leave the API as UTC ending in `Z`; see mm_backend/api_format.py.
+    'DEFAULT_RENDERER_CLASSES': [
+        'mm_backend.api_format.ApiJSONRenderer',
+        'rest_framework.renderers.BrowsableAPIRenderer',
+    ],
+    'DATE_FORMAT': '%Y-%m-%dT00:00:00Z',
 }
 
 JWT_ALGORITHM = 'HS256'

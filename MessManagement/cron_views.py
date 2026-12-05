@@ -13,6 +13,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from AuthManagement.notifications import delete_old_notifications, notify_season
 from .utils import expire_stale_invites_and_requests, mess_today, run_auto_create_seasons
 
 
@@ -35,12 +36,14 @@ class ExpireInvitesAndRequestsCronView(CronView):
     GET /api/v1/cron/expire-invites-and-requests  — nightly, 11:30 PM Bangladesh time
 
     Saves ``expired`` on invitations and join requests still pending 7 days
-    after they were sent.
+    after they were sent, and removes old notifications (done here because the
+    hosting plan limits the number of scheduled jobs).
     """
 
     def get(self, request):
         invites, requests = expire_stale_invites_and_requests()
-        return Response({"message": f"{invites} invitation(s) and {requests} join request(s) expired.", "invites": invites, "requests": requests})
+        deleted = delete_old_notifications()
+        return Response({"message": f"{invites} invitation(s) and {requests} join request(s) expired.", "invites": invites, "requests": requests, "notifications_deleted": deleted})
 
 
 class CreateScheduledSeasonsCronView(CronView):
@@ -54,6 +57,8 @@ class CreateScheduledSeasonsCronView(CronView):
 
     def get(self, request):
         created = run_auto_create_seasons(mess_today())
+        for season in created:
+            notify_season('created', season)
         return Response({
             "message": f"{len(created)} season(s) created.",
             "seasons": [{"mess_id": season.mess_id, "mess_name": season.mess.name, "season_id": season.id, "season_name": season.name} for season in created],

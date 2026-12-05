@@ -77,7 +77,7 @@ def comment_json(comment, request=None):
         "author_name": comment.user.full_name or "Member",
         "author_photo_url": user_photo_url(comment.user, request),
         "is_author": (request.user.id == comment.user_id) if request and request.user.is_authenticated else False,
-        "created_at": comment.created_at.isoformat(),
+        "created_at": comment.created_at,
     }
 
 
@@ -94,7 +94,7 @@ def feedback_json(feedback, request=None):
         "author_name": feedback.user.full_name or "Member",
         "author_photo_url": user_photo_url(feedback.user, request),
         "is_author": (request.user.id == feedback.user_id) if request and request.user.is_authenticated else False,
-        "created_at": feedback.created_at.isoformat(),
+        "created_at": feedback.created_at,
         "comments_count": comments_count,
         "comments": [],
     }

@@ -5,212 +5,60 @@ from django.test import SimpleTestCase
 from rest_framework.test import APITestCase
 
 from AuthManagement.models import PushDevice, User
-from AuthManagement.push import eligible_topics, mess_topic, send_notice_notification, season_topic
 from MessManagement.models import Mess, MessMemberShip, MessSeason
 
 
-class NoticePushTests(APITestCase):
+class PushDeviceTests(APITestCase):
+    URL = '/api/v1/auth/push-device'
+
     def setUp(self):
         self.manager = User.objects.create_user(email='manager@push.test', phone='01711111111', full_name='Manager', password='pass12345')
+        self.member = User.objects.create_user(email='member@push.test', phone='01711111112', full_name='Member', password='pass12345')
         self.mess = Mess.objects.create(name='Mess', manager=self.manager)
         self.season = MessSeason.objects.create(mess=self.mess, name='Current', start_date=date.today())
-        self.topic = season_topic(self.season.id)
-        self.mess_topic = mess_topic(self.mess.id)
-        self.manager.current_season = self.season
-        self.manager.save(update_fields=['current_season'])
-        self.client.force_authenticate(self.manager)
+        for user in (self.manager, self.member):
+            membership = MessMemberShip.objects.create(user=user, mess=self.mess, season=self.season)
+            user.current_season, user.current_membership = self.season, membership
+            user.save()
         self.messaging = MagicMock()
-        self.messaging.subscribe_to_topic.return_value.failure_count = 0
-        self.messaging.unsubscribe_from_topic.return_value.failure_count = 0
+        self.messaging.send_each.side_effect = lambda messages: MagicMock(responses=[MagicMock(success=True) for _ in messages])
         self.patcher = patch('AuthManagement.push.firebase_messaging', return_value=self.messaging)
-        self.patcher.start()
+        self.firebase = self.patcher.start()
         self.addCleanup(self.patcher.stop)
+        self.client.force_authenticate(self.member)
 
-    def member(self, name, status='active', **extra):
-        user = User.objects.create_user(email=f'{name}@push.test', phone=f'017{User.objects.count():08d}', full_name=name, password='pass12345')
-        MessMemberShip.objects.create(user=user, mess=self.mess, season=self.season, status=status, **extra)
-        user.current_season = self.season
-        user.save(update_fields=['current_season'])
-        return user
+    def test_registering_saves_the_device_without_calling_the_provider(self):
+        response = self.client.post(self.URL, {'token': 'device', 'topics': ['topic_seasonId_9999']}, format='json')
+        self.assertEqual((response.status_code, response.data), (200, {'topics': []}))
+        self.assertEqual(PushDevice.objects.get(token='device').user_id, self.member.id)
+        self.firebase.assert_not_called()
 
-    def test_only_usable_memberships_have_topics(self):
-        from django.utils import timezone
-        active = self.member('active')
-        inactive = self.member('inactive', 'inactive')
-        left = self.member('left', 'left')
-        departed = self.member('departed', left_at=timezone.now())
-        self.assertEqual(eligible_topics(active.id), {self.topic, self.mess_topic})
-        for user in (inactive, left, departed):
-            self.assertEqual(eligible_topics(user.id), set())
-        self.season.is_disabled = True
-        self.season.save()
-        self.assertEqual(eligible_topics(active.id), set())
-
-    def test_subscription_uses_server_membership_not_supplied_topic(self):
-        user = self.member('active')
-        self.client.force_authenticate(user)
-        response = self.client.post('/api/v1/auth/push-device', {'token': 'device', 'topics': ['topic_seasonId_9999']}, format='json')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.data['topics']), {self.topic, self.mess_topic})
-        self.messaging.subscribe_to_topic.assert_any_call(['device'], self.topic)
-        self.messaging.subscribe_to_topic.assert_any_call(['device'], self.mess_topic)
-
-    def test_shared_device_removes_previous_account_topics(self):
-        previous = self.member('previous')
-        PushDevice.objects.create(user=previous, token='shared', topics=[self.topic])
-        self.client.post('/api/v1/auth/push-device', {'token': 'shared'}, format='json')
-        self.messaging.unsubscribe_from_topic.assert_called_once_with(['shared'], self.topic)
-        device = PushDevice.objects.get(token='shared')
-        self.assertEqual(device.user_id, self.manager.id)
-        self.assertEqual(device.topics, [])
-
-    def test_removes_disabled_and_left_devices_before_sending(self):
-        active = self.member('active')
-        inactive = self.member('inactive', 'inactive')
-        left = self.member('left', 'left')
-        for user in (active, inactive, left):
-            PushDevice.objects.create(user=user, token=str(user.id), topics=[self.topic])
-        send_notice_notification(12, self.season.id, 'Ajke meal hoy nai')
-        self.assertEqual(self.messaging.unsubscribe_from_topic.call_count, 2)
-        for user in (inactive, left):
-            self.assertEqual(PushDevice.objects.get(user=user).topics, [])
-        self.messaging.Notification.assert_called_once_with(title='New Notice', body='Ajke meal hoy nai')
-        self.assertEqual(self.messaging.Message.call_args.kwargs['topic'], self.topic)
-        self.assertEqual(self.messaging.Message.call_args.kwargs['data']['season_id'], str(self.season.id))
-        self.messaging.send.assert_called_once()
-
-    def test_active_members_receive_even_when_registered_without_topic(self):
-        user = self.member('active')
-        PushDevice.objects.create(user=user, token='device')
-        send_notice_notification(12, self.season.id, 'Notice')
-        self.messaging.subscribe_to_topic.assert_any_call(['device'], self.topic)
-        self.messaging.subscribe_to_topic.assert_any_call(['device'], self.mess_topic)
-        self.messaging.send.assert_called_once()
-
-    def test_failed_removal_prevents_sending(self):
-        user = self.member('left', 'left')
-        PushDevice.objects.create(user=user, token='device', topics=[self.topic])
-        self.messaging.unsubscribe_from_topic.return_value.failure_count = 1
-        self.messaging.unsubscribe_from_topic.return_value.errors = [MagicMock(reason='internal-error')]
-        send_notice_notification(12, self.season.id, 'Notice')
-        self.messaging.send.assert_not_called()
-
-    def test_disabled_season_is_not_notified(self):
-        self.season.is_disabled = True
-        self.season.save()
-        send_notice_notification(12, self.season.id, 'Notice')
-        self.messaging.send.assert_not_called()
-
-    def test_creation_sends_once_after_commit_but_edit_does_not(self):
-        with patch('MessManagement.notice_views.send_notice_notification') as send:
-            with self.captureOnCommitCallbacks(execute=True):
-                response = self.client.post('/api/v1/admin/notices', {'title': 'Meals', 'description': 'No meals today'}, format='json')
-                self.assertEqual(response.status_code, 201, response.data)
-                send.assert_not_called()
-            send.assert_called_once_with(response.data['id'], self.season.id, 'Meals')
-            self.client.patch(f"/api/v1/admin/notices/{response.data['id']}", {'description': 'Updated'}, format='json')
-            self.assertEqual(send.call_count, 1)
+    def test_a_shared_phone_moves_to_the_account_that_signed_in_last(self):
+        PushDevice.objects.create(user=self.manager, token='shared')
+        self.client.post(self.URL, {'token': 'shared'}, format='json')
+        self.assertEqual(PushDevice.objects.get(token='shared').user_id, self.member.id)
+        self.assertEqual(PushDevice.objects.count(), 1)
 
     def test_unregister_is_scoped_to_device_owner(self):
-        user = self.member('active')
-        PushDevice.objects.create(user=user, token='device', topics=[self.topic])
-        self.client.delete('/api/v1/auth/push-device', {'token': 'device'}, format='json')
+        PushDevice.objects.create(user=self.member, token='device')
+        self.client.force_authenticate(self.manager)
+        self.client.delete(self.URL, {'token': 'device'}, format='json')
         self.assertTrue(PushDevice.objects.filter(token='device').exists())
-        self.client.force_authenticate(user)
-        self.client.delete('/api/v1/auth/push-device', {'token': 'device'}, format='json')
+        self.client.force_authenticate(self.member)
+        self.client.delete(self.URL, {'token': 'device'}, format='json')
         self.assertFalse(PushDevice.objects.filter(token='device').exists())
 
-    def test_stale_unregistered_token_is_removed_without_blocking_delivery(self):
-        user = self.member('left', 'left')
-        PushDevice.objects.create(user=user, token='expired', topics=[self.topic])
-        self.messaging.unsubscribe_from_topic.return_value.failure_count = 1
-        self.messaging.unsubscribe_from_topic.return_value.errors = [MagicMock(reason='registration-token-not-registered')]
-        send_notice_notification(12, self.season.id, 'Notice')
-        self.assertFalse(PushDevice.objects.filter(token='expired').exists())
-        self.messaging.send.assert_called_once()
-
-    def test_other_season_subscriptions_are_removed(self):
-        user = self.member('active')
-        other_topic = season_topic(self.season.id + 1)
-        device = PushDevice.objects.create(user=user, token='device', topics=[other_topic])
-        send_notice_notification(12, self.season.id, 'Notice')
-        device.refresh_from_db()
-        self.assertEqual(set(device.topics), {self.topic, self.mess_topic})
-        self.messaging.unsubscribe_from_topic.assert_called_once_with(['device'], other_topic)
-
-    def test_long_bengali_title_fits_push_payload(self):
-        send_notice_notification(12, self.season.id, 'আজকে মিল হয় নাই ' * 100)
-        body = self.messaging.Notification.call_args.kwargs['body']
-        self.assertLessEqual(len(body.encode('utf-8')), 3003)
-        self.messaging.send.assert_called_once()
-
-    def test_permission_failure_returns_safe_503_and_rolls_back_device(self):
-        user = self.member('active')
-        self.client.force_authenticate(user)
-        self.messaging.subscribe_to_topic.return_value.failure_count = 1
-        self.messaging.subscribe_to_topic.return_value.errors = [MagicMock(reason='PERMISSION_DENIED')]
-        response = self.client.post('/api/v1/auth/push-device', {'token': 'private-device-token'}, format='json')
-        self.assertEqual(response.status_code, 503)
-        self.assertIn('PERMISSION_DENIED', str(response.data))
-        self.assertNotIn('private-device-token', str(response.data))
-        self.assertFalse(PushDevice.objects.filter(token='private-device-token').exists())
-
-    def test_arbitrary_provider_error_is_not_exposed(self):
-        user = self.member('active')
-        self.client.force_authenticate(user)
-        self.messaging.subscribe_to_topic.return_value.failure_count = 1
-        self.messaging.subscribe_to_topic.return_value.errors = [MagicMock(reason='secret-provider-message')]
-        response = self.client.post('/api/v1/auth/push-device', {'token': 'device'}, format='json')
-        self.assertEqual(response.status_code, 503)
-        self.assertIn('UNKNOWN_ERROR', str(response.data))
-        self.assertNotIn('secret-provider-message', str(response.data))
-
-    def test_v1_unregistered_device_returns_expired_registration(self):
-        user = self.member('active')
-        self.client.force_authenticate(user)
-        self.messaging.subscribe_to_topic.return_value.failure_count = 1
-        self.messaging.subscribe_to_topic.return_value.errors = [MagicMock(reason='UNREGISTERED')]
-        response = self.client.post('/api/v1/auth/push-device', {'token': 'expired'}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(PushDevice.objects.filter(token='expired').exists())
-
-    def test_registration_keeps_only_current_season_and_mess_after_switch(self):
-        user = self.member('active')
-        other_mess = Mess.objects.create(name='Other')
-        other_season = MessSeason.objects.create(mess=other_mess, name='Other season', start_date=date.today())
-        MessMemberShip.objects.create(user=user, mess=other_mess, season=other_season)
-        device = PushDevice.objects.create(user=user, token='device', topics=[self.topic, self.mess_topic])
-        user.current_season = other_season
-        user.save(update_fields=['current_season'])
-        self.client.force_authenticate(user)
-        response = self.client.post('/api/v1/auth/push-device', {'token': 'device'}, format='json')
-        expected = {season_topic(other_season.id), mess_topic(other_mess.id)}
-        self.assertEqual(set(response.data['topics']), expected)
-        device.refresh_from_db()
-        self.assertEqual(set(device.topics), expected)
-        self.messaging.unsubscribe_from_topic.assert_any_call(['device'], self.topic)
-        self.messaging.unsubscribe_from_topic.assert_any_call(['device'], self.mess_topic)
-
-    def test_notice_does_not_resubscribe_member_to_previous_season(self):
-        user = self.member('active')
-        other = MessSeason.objects.create(mess=self.mess, name='Selected', start_date=date.today())
-        MessMemberShip.objects.create(user=user, mess=self.mess, season=other)
-        user.current_season = other
-        user.save(update_fields=['current_season'])
-        device = PushDevice.objects.create(user=user, token='device', topics=[self.topic, self.mess_topic])
-        send_notice_notification(12, self.season.id, 'Notice')
-        device.refresh_from_db()
-        self.assertEqual(set(device.topics), {season_topic(other.id), self.mess_topic})
-        self.messaging.subscribe_to_topic.assert_any_call(['device'], season_topic(other.id))
-        for call in self.messaging.subscribe_to_topic.call_args_list:
-            self.assertNotEqual(call.args[1], self.topic)
-        self.assertEqual(self.messaging.Message.call_args.kwargs['topic'], self.topic)
-
-    def test_no_selected_season_does_not_subscribe_other_memberships(self):
-        user = self.member('active')
-        user.current_season = None
-        user.save(update_fields=['current_season'])
-        self.assertEqual(eligible_topics(user.id), set())
+    def test_creation_notifies_once_after_commit_but_edit_does_not(self):
+        PushDevice.objects.create(user=self.member, token='device')
+        self.client.force_authenticate(self.manager)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post('/api/v1/admin/notices', {'title': 'Meals', 'description': 'No meals today'}, format='json')
+            self.assertEqual(response.status_code, 201, response.data)
+            self.messaging.send_each.assert_not_called()
+        self.messaging.send_each.assert_called_once()
+        self.assertEqual(self.messaging.Message.call_args.kwargs['token'], 'device')
+        self.client.patch(f"/api/v1/admin/notices/{response.data['id']}", {'description': 'Updated'}, format='json')
+        self.assertEqual(self.messaging.send_each.call_count, 1)
 
 
 class FirebaseCredentialTests(SimpleTestCase):

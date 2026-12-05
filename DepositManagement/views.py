@@ -10,13 +10,16 @@ User endpoints live under ``/api/v1/user/`` and manager endpoints under
 """
 from decimal import Decimal
 
+from django.db import transaction
 from django.db.models import Count, Q, Sum
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mm_backend.api_format import api_day
 from MealManagement.utils import DATE_INPUT_FORMATS, parse_date_value, validate_date_in_season
+from AuthManagement.notifications import notify_deposit
 from MessManagement.membership_views import get_managed_membership
 from MessManagement.models import MessMemberShip
 from MessManagement.utils import get_current_access, signed_amount_summary
@@ -32,7 +35,7 @@ def deposit_json(deposit):
         "member_name": deposit.performed_by.user.full_name,
         "amount": float(deposit.amount),
         "type": "debit" if deposit.amount < 0 else "credit",
-        "date": deposit.date.isoformat(),
+        "date": api_day(deposit.date),
         "note": deposit.description or "",
         "payment_method": deposit.payment_method,
         "recorded_by": deposit.recorded_by.full_name if deposit.recorded_by else None,
@@ -81,6 +84,13 @@ class MyDepositListView(APIView):
 # Admin endpoints  (/api/v1/admin/...)  — manager / acting manager only
 # ---------------------------------------------------------------------------
 
+def _notify(request, change, season, deposit):
+    # A freshly saved date or amount may still be the raw input value.
+    deposit_date = Deposit._meta.get_field('date').to_python(deposit.date)
+    amount = Deposit._meta.get_field('amount').to_python(deposit.amount)
+    notify_deposit(change, season=season, member=deposit.performed_by, deposit_id=deposit.id, amount=amount, date=deposit_date, actor=request.user)
+
+
 class AdminDepositListCreateView(APIView):
     """
     GET  /api/v1/admin/deposits?member_id=&date=&start=&end=
@@ -126,15 +136,17 @@ class AdminDepositListCreateView(APIView):
         if not member:
             raise ValidationError({"member_id": "Member is not part of the current season."})
 
-        deposit = Deposit.objects.create(
-            season=manager.season,
-            performed_by=member,
-            recorded_by=request.user,
-            amount=data['amount'],
-            date=data.get('date') or Deposit._meta.get_field('date').get_default(),
-            description=data.get('note') or '',
-            payment_method=data.get('payment_method', 'cash'),
-        )
+        with transaction.atomic():
+            deposit = Deposit.objects.create(
+                season=manager.season,
+                performed_by=member,
+                recorded_by=request.user,
+                amount=data['amount'],
+                date=data.get('date') or Deposit._meta.get_field('date').get_default(),
+                description=data.get('note') or '',
+                payment_method=data.get('payment_method', 'cash'),
+            )
+            _notify(request, 'added', manager.season, deposit)
         return Response(deposit_json(season_deposits(manager.season).get(id=deposit.id)), status=status.HTTP_201_CREATED)
 
 
@@ -168,12 +180,16 @@ class AdminDepositDetailView(APIView):
         if 'payment_method' in data:
             deposit.payment_method = data['payment_method']
         deposit.recorded_by = request.user
-        deposit.save()
+        with transaction.atomic():
+            deposit.save()
+            _notify(request, 'updated', manager.season, deposit)
         return Response(deposit_json(deposit))
 
     def delete(self, request, pk):
-        _, deposit = self._get(request, pk)
-        deposit.delete()
+        manager, deposit = self._get(request, pk)
+        with transaction.atomic():
+            _notify(request, 'deleted', manager.season, deposit)
+            deposit.delete()
         return Response({"message": "Deposit deleted."})
 
 

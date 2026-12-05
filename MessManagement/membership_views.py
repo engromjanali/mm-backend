@@ -31,6 +31,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from AuthManagement.notifications import notify_join_rejected, notify_member_disabled, notify_membership
 from AuthManagement.models import User
 from CostManagement.models import Cost
 from DepositManagement.models import Deposit
@@ -690,7 +691,9 @@ class AdminJoinRequestDecisionView(APIView):
         if decision == 'rejected':
             join_request.status = 'rejected'
             join_request.responded_at = timezone.now()
-            join_request.save(update_fields=['status', 'responded_at', 'updated_at'])
+            with transaction.atomic():
+                join_request.save(update_fields=['status', 'responded_at', 'updated_at'])
+                notify_join_rejected(join_request, request.user)
             return Response({"message": f"{name}'s request was rejected."})
 
         season = target_season(membership, request.data.get('season_id'))
@@ -702,6 +705,7 @@ class AdminJoinRequestDecisionView(APIView):
             join_request.season = season
             join_request.responded_at = timezone.now()
             join_request.save(update_fields=['status', 'season', 'responded_at', 'updated_at'])
+            notify_membership('join.approved', season=season, user_id=join_request.user_id, actor=request.user)
         return Response({"message": f"{name} joined {season.name}."})
 
 
@@ -757,12 +761,15 @@ class AdminMemberStatusView(APIView):
                 if mess.acting_manager_id == member.user_id:
                     mess.acting_manager = None
                     mess.save(update_fields=['acting_manager', 'updated_at'])
+                notify_member_disabled(member, request.user)
             return Response({"message": f"{name} is disabled and can't open this mess until enabled again."})
 
         if member.status == 'active':
             raise ValidationError({"detail": f"{name} is already active."})
         member.status = 'active'
-        member.save(update_fields=['status', 'updated_at'])
+        with transaction.atomic():
+            member.save(update_fields=['status', 'updated_at'])
+            notify_membership('member.enabled', season=manager.season, user_id=member.user_id, actor=request.user)
         return Response({"message": f"{name} is active again."})
 
 
@@ -791,6 +798,9 @@ class AdminActingManagerView(APIView):
             previous = mess.acting_manager
             mess.acting_manager = member.user
             mess.save(update_fields=['acting_manager', 'updated_at'])
+            notify_membership('role.acting_assigned', season=manager.season, user_id=member.user_id, actor=request.user)
+            if previous is not None:
+                notify_membership('role.acting_removed', season=manager.season, user_id=previous.id, actor=request.user)
         if previous is not None:
             get_current_access(previous)
         message = f"{name} is now the acting manager."
@@ -808,6 +818,7 @@ class AdminActingManagerView(APIView):
                 raise ValidationError({"detail": f"{name} isn't the acting manager."})
             mess.acting_manager = None
             mess.save(update_fields=['acting_manager', 'updated_at'])
+            notify_membership('role.acting_removed', season=manager.season, user_id=member.user_id, actor=request.user)
         get_current_access(member.user)
         return Response({"message": f"{name} is no longer the acting manager."})
 
@@ -838,6 +849,7 @@ class AdminTransferOwnershipView(APIView):
             if mess.acting_manager_id == member.user_id:
                 mess.acting_manager = None
             mess.save(update_fields=['manager', 'acting_manager', 'updated_at'])
+            notify_membership('role.manager', season=manager.season, user_id=member.user_id, actor=request.user)
         get_current_access(request.user)
         return Response({"message": f"{name} is now the primary manager. You're a regular member now."})
 
